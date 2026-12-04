@@ -1036,16 +1036,29 @@ export class Player {
             return true;
           }
           // Authentic Minecraft 1.5-block tall Fence & Closed Fence Gate collision (cannot jump over fences!)
-          if (y === minY) {
+          if (y === minY && py < y + 0.48) {
             const below = this.world.getBlock(x, y - 1, z);
             if (isFenceOrGate(below) && !(isFenceGateBlock(below) && this.world.isFenceGateOpenAt(x, y - 1, z))) {
-              if (py < y + 0.48) return true;
+              return true;
             }
           }
         }
       }
     }
     return false;
+  }
+
+  _isWaterOrLogged(wx, wy, wz, bid) {
+    return bid === BLOCK.WATER ||
+      (bid === BLOCK.LADDER && this.world.isLadderWaterlogged && this.world.isLadderWaterlogged(wx, wy, wz));
+  }
+
+  _isWallBlock(wx, wy, wz) {
+    const bid = this.world.getBlock(wx, wy, wz);
+    if (!isBlockSolid(bid)) return false;
+    if (isDoorBlock(bid) && this.world.isDoorOpenAt(wx, wy, wz)) return false;
+    if (isFenceGateBlock(bid) && this.world.isFenceGateOpenAt(wx, wy, wz)) return false;
+    return true;
   }
 
   update(dt, input, mods = null, gameRules = null) {
@@ -1055,15 +1068,15 @@ export class Player {
     const difficulty = (gameRules && gameRules.difficulty) ? gameRules.difficulty : 'normal';
     const hungerRate = (gameRules && typeof gameRules.hungerRate === 'number') ? Math.max(0, gameRules.hungerRate) : 1.0;
 
-    // Tick active status effects
-    for (const k of Object.keys(this.statusEffects)) {
-      if (this.statusEffects[k] > 0) {
-        this.statusEffects[k] = Math.max(0, this.statusEffects[k] - dt);
-      }
-    }
-    const hasSpeed = this.statusEffects.speed > 0;
-    const hasJump = this.statusEffects.jump > 0;
-    const hasRegen = this.statusEffects.regen > 0;
+    // Tick active status effects (zero Object.keys allocation!)
+    const se = this.statusEffects;
+    if (se.speed > 0) se.speed = Math.max(0, se.speed - dt);
+    if (se.jump > 0) se.jump = Math.max(0, se.jump - dt);
+    if (se.regen > 0) se.regen = Math.max(0, se.regen - dt);
+    if (se.nightvision > 0) se.nightvision = Math.max(0, se.nightvision - dt);
+    const hasSpeed = se.speed > 0;
+    const hasJump = se.jump > 0;
+    const hasRegen = se.regen > 0;
 
     // Look
     this.yaw -= input.lookDeltaX;
@@ -1075,11 +1088,7 @@ export class Player {
     const feetBlock = this.world.getBlock(this.pos.x, this.pos.y + 0.2, this.pos.z);
     const waistBlock = this.world.getBlock(this.pos.x, this.pos.y + 0.85, this.pos.z);
     const headBlock = this.world.getBlock(this.pos.x, this.pos.y + EYE_HEIGHT, this.pos.z);
-    const isWaterOrLogged = (wx, wy, wz, bid) => (
-      bid === BLOCK.WATER ||
-      (bid === BLOCK.LADDER && this.world.isLadderWaterlogged && this.world.isLadderWaterlogged(wx, wy, wz))
-    );
-    const nowInWater = isWaterOrLogged(this.pos.x, this.pos.y + 0.2, this.pos.z, feetBlock);
+    const nowInWater = this._isWaterOrLogged(this.pos.x, this.pos.y + 0.2, this.pos.z, feetBlock);
     const nowInLava = feetBlock === BLOCK.LAVA || waistBlock === BLOCK.LAVA || headBlock === BLOCK.LAVA;
     const nowInFire = feetBlock === BLOCK.FIRE || waistBlock === BLOCK.FIRE;
     if (nowInWater && !this.wasInWater && this.sound.playSplash) {
@@ -1087,7 +1096,7 @@ export class Player {
     }
     this.wasInWater = nowInWater;
     this.inWater = nowInWater;
-    this.headInWater = isWaterOrLogged(this.pos.x, this.pos.y + EYE_HEIGHT, this.pos.z, headBlock);
+    this.headInWater = this._isWaterOrLogged(this.pos.x, this.pos.y + EYE_HEIGHT, this.pos.z, headBlock);
     this.inLava = nowInLava;
     this.headInLava = headBlock === BLOCK.LAVA;
     this.inFire = nowInFire;
@@ -1394,14 +1403,6 @@ export class Player {
       this.camera.updateProjectionMatrix();
     }
 
-    const isWallBlock = (wx, wy, wz) => {
-      const bid = this.world.getBlock(wx, wy, wz);
-      if (!isBlockSolid(bid)) return false;
-      if (isDoorBlock(bid) && this.world.isDoorOpenAt(wx, wy, wz)) return false;
-      if (isFenceGateBlock(bid) && this.world.isFenceGateOpenAt(wx, wy, wz)) return false;
-      return true;
-    };
-
     if (this.cameraMode === 1 || this.cameraMode === 2) {
       const dir = this.getLookDirection(this._dirTmp);
       const sign = this.cameraMode === 1 ? -1 : 1;
@@ -1413,7 +1414,7 @@ export class Player {
         const cx = eye.x + dir.x * sign * dStep;
         const cy = Math.max(this.pos.y + 0.55, eye.y + dir.y * sign * dStep + yLift * (dStep / maxDist));
         const cz = eye.z + dir.z * sign * dStep;
-        if (isWallBlock(cx, cy, cz)) {
+        if (this._isWallBlock(cx, cy, cz)) {
           safeDist = Math.max(1.05, dStep - 0.30);
           break;
         }
@@ -1435,11 +1436,11 @@ export class Player {
       // Anti-X-Ray Wall Guard: keep 1st-person eye safely padded from adjacent solid block faces!
       const bx = Math.floor(eye.x), by = Math.floor(eye.y), bz = Math.floor(eye.z);
       const pad = 0.22;
-      if (isWallBlock(bx + 1, by, bz) && eye.x > bx + 1 - pad) eye.x = bx + 1 - pad;
-      if (isWallBlock(bx - 1, by, bz) && eye.x < bx + pad) eye.x = bx + pad;
-      if (isWallBlock(bx, by, bz + 1) && eye.z > bz + 1 - pad) eye.z = bz + 1 - pad;
-      if (isWallBlock(bx, by, bz - 1) && eye.z < bz + pad) eye.z = bz + pad;
-      if (isWallBlock(bx, by + 1, bz) && eye.y > by + 1 - pad) eye.y = by + 1 - pad;
+      if (this._isWallBlock(bx + 1, by, bz) && eye.x > bx + 1 - pad) eye.x = bx + 1 - pad;
+      if (this._isWallBlock(bx - 1, by, bz) && eye.x < bx + pad) eye.x = bx + pad;
+      if (this._isWallBlock(bx, by, bz + 1) && eye.z > bz + 1 - pad) eye.z = bz + 1 - pad;
+      if (this._isWallBlock(bx, by, bz - 1) && eye.z < bz + pad) eye.z = bz + pad;
+      if (this._isWallBlock(bx, by + 1, bz) && eye.y > by + 1 - pad) eye.y = by + 1 - pad;
       this.camera.position.copy(eye);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.y = this.yaw;
@@ -1496,14 +1497,18 @@ export class Player {
       0.08 + swingArc * 0.22 + 0.26 * eb + eatChompX * 2.2
     );
 
-    // Animate 3D Player Model (for 3rd-person views) + sync visible 3D Armor, Hurt Red Flash & 3D Held Item!
+    // Animate 3D Player Model ONLY in 3rd-person views (skips armor/limb/item-rig work in 1st-person!)
     if (this.hurtTimer > 0) this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+    if (this.cameraMode === 0) {
+      if (this.nametag?.sprite) this.nametag.sprite.visible = false;
+      return;
+    }
     const pm = this.playerModel;
     updateSteveArmor(pm, this.inventory.armor);
     setSteveHurtFlash(pm, this.hurtTimer > 0);
     updateHeldItemRig(pm.heldRig, held, this.textures, false);
     if (this.nametag?.sprite) {
-      this.nametag.sprite.visible = !this.dead && this.cameraMode !== 0;
+      this.nametag.sprite.visible = !this.dead;
     }
     pm.root.position.copy(this.pos);
     pm.root.rotation.y = this.yaw;
@@ -1554,7 +1559,7 @@ export class Player {
   getMiningSpeed(blockDef) {
     if (this.mode === 'creative') return 999;
     if (!blockDef || blockDef.hardness < 0) return 0;
-    if (blockDef.hardness <= 0.06) return 100;
+    if (blockDef.instantBreak || blockDef.hardness <= 0.06) return 999;
 
     const held = this.inventory.getHeldDef();
     let mult = 1.0;

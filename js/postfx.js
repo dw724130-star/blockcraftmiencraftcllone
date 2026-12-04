@@ -40,7 +40,7 @@ export class PostFXPipeline {
     this._tmpVec = new THREE.Vector3();
     this._camFwd = new THREE.Vector3();
     this._sunViewDir = new THREE.Vector3();
-    this._invProj = new THREE.Matrix4();
+    this._sunClipDir = new THREE.Vector4();
 
     this.opaqueRT = null;
     this.opaqueDepthTex = null;
@@ -215,8 +215,7 @@ export class PostFXPipeline {
         uSharpenStrength: { value: 0.18 },
         uContactShadowStrength: { value: 0.28 },
         uSunViewDir: { value: new THREE.Vector3(0.4, 0.7, -0.5).normalize() },
-        uInvProjection: { value: new THREE.Matrix4() },
-        uProjection: { value: new THREE.Matrix4() },
+        uSunClipDir: { value: new THREE.Vector4(0.4, 0.7, -0.5, 0.5) },
         uProjZ: { value: new THREE.Vector2(0.2, -1.0) },
         uBloomIntensity: { value: 0.46 },
         uExposure: { value: 1.04 },
@@ -240,8 +239,7 @@ export class PostFXPipeline {
         uniform float uSharpenStrength;
         uniform float uContactShadowStrength;
         uniform vec3 uSunViewDir;
-        uniform mat4 uInvProjection;
-        uniform mat4 uProjection;
+        uniform vec4 uSunClipDir;
         uniform vec2 uProjZ;
         uniform float uBloomIntensity;
         uniform float uExposure;
@@ -308,36 +306,30 @@ export class PostFXPipeline {
           return outCol;
         }
 
-        // Exact scalar view-Z reconstruction (8x faster than mat4*vec4 inside the 6-step contact shadow loop, bit-identical result!)
+        // Exact scalar view-Z reconstruction (ZERO mat4*vec4 per full-res pixel, algebraically bit-identical!)
         float linearViewZ(float depth) {
           return uProjZ.x / (depth * 2.0 - 1.0 + uProjZ.y);
         }
 
-        vec3 reconstructViewPos(vec2 uv, float depth) {
-          vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-          vec4 vp = uInvProjection * ndc;
-          return vp.xyz / vp.w;
-        }
-
         float computeContactShadow(vec2 uv, float depth) {
           if (depth >= 0.9996) return 0.0;
-          float viewDist = -linearViewZ(depth);
+          float viewZ = linearViewZ(depth);
+          float viewDist = -viewZ;
           if (viewDist < 1.15 || viewDist > 34.0) return 0.0;
-          vec3 viewPos = reconstructViewPos(uv, depth);
 
           float distFade = smoothstep(34.0, 16.0, viewDist) * smoothstep(1.15, 1.85, viewDist);
-          float rayLen = mix(0.32, 0.64, clamp(viewDist / 26.0, 0.0, 1.0));
+          float rayLen = mix(0.32, 0.64, clamp(viewDist * (1.0 / 26.0), 0.0, 1.0));
           float jitter = ign(gl_FragCoord.xy);
-          // Pre-project ray endpoints ONCE outside the loop (eliminates 6 mat4*vec4 per full-res pixel, bit-identical!)
-          vec4 clip0 = uProjection * vec4(viewPos, 1.0);
-          vec4 clipStep = uProjection * vec4(uSunViewDir * rayLen, 0.0);
+          // Reconstruct clip0 directly from (uv, depth, viewDist) and reuse CPU-projected uSunClipDir (eliminates ALL 3 mat4*vec4 per pixel!)
+          vec4 clip0 = vec4((uv * 2.0 - 1.0) * viewDist, (depth * 2.0 - 1.0) * viewDist, viewDist);
+          vec4 clipStep = uSunClipDir * rayLen;
           float sunZStep = uSunViewDir.z * rayLen;
           float minThick = 0.025 + viewDist * 0.002;
           float maxThick = 0.24 + viewDist * 0.012;
           float occ = 0.0;
 
           for (int i = 1; i <= 5; i++) {
-            float t = (float(i) - 0.35 + jitter * 0.55) / 5.0;
+            float t = (float(i) - 0.35 + jitter * 0.55) * 0.2;
             vec4 clip = clip0 + clipStep * t;
             vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
             if (sUv.x < 0.002 || sUv.x > 0.998 || sUv.y < 0.002 || sUv.y > 0.998) break;
@@ -345,7 +337,7 @@ export class PostFXPipeline {
             float sDepth = texture2D(tDepth, sUv).r;
             if (sDepth >= 0.9998) continue;
             float hitViewZ = linearViewZ(sDepth);
-            float dz = hitViewZ - (viewPos.z + sunZStep * t);
+            float dz = hitViewZ - (viewZ + sunZStep * t);
             if (dz > minThick && dz < maxThick) {
               occ = max(occ, 1.0 - t * 0.55);
             }
@@ -376,9 +368,11 @@ export class PostFXPipeline {
           vec3 bloomTight = texture2D(tBloom, vUv).rgb;
           vec3 bloomWide = texture2D(tBloomWide, vUv).rgb;
           vec3 bloomCol = bloomTight * 0.55 + bloomWide * 0.45;
-          float rawDepth = uHasDepth > 0.5 ? texture2D(tDepth, vUv).r : 1.0;
+          bool doContact = (uHasDepth > 0.5 && uContactShadowStrength > 0.01 && uDayFactor > 0.06 && uUnderwater < 0.5 && uInLava < 0.5);
+          bool needDepth = uHasDepth > 0.5 && (doContact || uUnderwater > 0.5 || uInLava > 0.5);
+          float rawDepth = needDepth ? texture2D(tDepth, vUv).r : 1.0;
 
-          if (uHasDepth > 0.5 && uContactShadowStrength > 0.01 && uDayFactor > 0.06 && uUnderwater < 0.5 && uInLava < 0.5) {
+          if (doContact) {
             float contactOcc = computeContactShadow(vUv, rawDepth);
             sceneCol *= 1.0 - contactOcc * uContactShadowStrength * uDayFactor;
           }
@@ -520,18 +514,27 @@ export class PostFXPipeline {
   }
 
   render(scene, camera, sky, timeSec, underwater = false, world = null, inLava = false) {
-    if (!this.enabled || !this.sceneRT) {
+    const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
+    if (gl && gl.isContextLost && gl.isContextLost()) return;
+
+    const db = this._dbSize || (this._dbSize = new THREE.Vector2());
+    this.renderer.getDrawingBufferSize(db);
+    if (db.x <= 0 || db.y <= 0) return;
+
+    if (this.enabled && !this.sceneRT) {
+      this.resize(db.x, db.y);
+    }
+    if (!this.enabled || !this.sceneRT || this.sceneRT.width < 2 || this.sceneRT.height < 2) {
       camera.layers.enableAll();
       if (world && world.setWaterSplitPass) world.setWaterSplitPass(false);
+      this.renderer.setRenderTarget(null);
       this.renderer.render(scene, camera);
       return;
     }
 
-    const db = this._dbSize || (this._dbSize = new THREE.Vector2());
-    this.renderer.getDrawingBufferSize(db);
     const targetW = Math.max(2, Math.floor(db.x * this.renderScale));
     const targetH = Math.max(2, Math.floor(db.y * this.renderScale));
-    if (db.x > 0 && db.y > 0 && (targetW !== this.sceneRT.width || targetH !== this.sceneRT.height)) {
+    if (targetW !== this.sceneRT.width || targetH !== this.sceneRT.height) {
       this.resize(db.x, db.y);
     }
 
@@ -632,15 +635,14 @@ export class PostFXPipeline {
     this.renderer.render(this._fsScene, this._fsCam);
 
     // 4. Final Composite (FXAA 3.11 + RCAS + Contact Shadows + Depth Underwater Fog + Multi-Mip Bloom + Filmic!)
-    this._invProj.copy(camera.projectionMatrixInverse);
     this._sunViewDir.copy(sky ? sky._shadowDir : lightDir).transformDirection(camera.matrixWorldInverse).normalize();
+    this._sunClipDir.set(this._sunViewDir.x, this._sunViewDir.y, this._sunViewDir.z, 0).applyMatrix4(camera.projectionMatrix);
     this.compositeMat.uniforms.tScene.value = this.sceneRT.texture;
     this.compositeMat.uniforms.tDepth.value = this.sceneDepthTex;
     this.compositeMat.uniforms.tBloom.value = this.fxRT_B.texture;
     this.compositeMat.uniforms.tBloomWide.value = this.fxRT_A.texture;
     this.compositeMat.uniforms.uSunViewDir.value.copy(this._sunViewDir);
-    this.compositeMat.uniforms.uInvProjection.value.copy(this._invProj);
-    this.compositeMat.uniforms.uProjection.value.copy(camera.projectionMatrix);
+    this.compositeMat.uniforms.uSunClipDir.value.copy(this._sunClipDir);
     const pm = camera.projectionMatrix.elements;
     this.compositeMat.uniforms.uProjZ.value.set(-pm[14], pm[10]);
     this.compositeMat.uniforms.uSunsetFactor.value = sunsetF;
@@ -667,10 +669,22 @@ export class PostFXPipeline {
     if (this.fxRT_C) { this.fxRT_C.dispose(); this.fxRT_C = null; }
   }
 
+  // Checks if HDR render targets are intact (avoid needless FBO churn on focus/modal clicks; only rebuild when actually lost/incomplete!)
+  isHealthy() {
+    if (!this.enabled) return true;
+    const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
+    if (!gl || (gl.isContextLost && gl.isContextLost())) return false;
+    if (!this.sceneRT || !this.fxRT_A || !this.fxRT_B || !this.fxRT_C) return false;
+    if (this.sceneRT.width < 2 || this.sceneRT.height < 2) return false;
+    return true;
+  }
+
   // Rebuilds all HDR render targets & depth textures cleanly after iPad PWA resume or WebGL context restore!
   resetTargets() {
     this.disposeTargets();
     if (!this.renderer) return;
+    const gl = this.renderer.getContext ? this.renderer.getContext() : null;
+    if (gl && gl.isContextLost && gl.isContextLost()) return;
     const sz = this._dbSize || (this._dbSize = new THREE.Vector2());
     this.renderer.getDrawingBufferSize(sz);
     if (sz.x > 0 && sz.y > 0) {

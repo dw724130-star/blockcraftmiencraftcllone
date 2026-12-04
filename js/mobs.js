@@ -2,10 +2,45 @@ import * as THREE from 'three';
 import { BLOCK, ITEMS, isBlockSolid, isBlockLiquid, isBedBlock, getBedInfo, isDoorBlock, isDoorTop, isFenceGateBlock, isFenceOrGate } from './blocks.js';
 import { SEA_LEVEL } from './world.js';
 
-// Pre-allocated scratch vectors for zero-GC per-frame raycasts & pickups!
+// Pre-allocated scratch vectors & constants for zero-GC per-frame raycasts, physics & NPC instancing
 const _scratchV1 = new THREE.Vector3();
 const _scratchV2 = new THREE.Vector3();
 const MOB_SHADOW_DIST = 28;
+const DIFF_CFG = {
+  peaceful: { dmgMul: 0, spawnMul: 0, maxHostile: 0 },
+  easy:     { dmgMul: 0.65, spawnMul: 0.95, maxHostile: 14 },
+  normal:   { dmgMul: 1.0,  spawnMul: 1.45, maxHostile: 24 },
+  hard:     { dmgMul: 1.5,  spawnMul: 2.15, maxHostile: 36 }
+};
+const DOOR_PROBES = [0.55, 1.05, 1.55, 2.0];
+const NPC_PART_KEYS = ['robe', 'body', 'bodyAcc', 'head', 'headAcc', 'legL', 'legR', 'armL', 'armR'];
+
+// Module-level zero-allocation column-major 4x4 matrix writer: RotY(ry) * Translate(ox,oy,oz) * RotX(rx)
+function _writeNpcPart(im, idx, mx, my, mz, cy, sy, ox, oy, oz, rx) {
+  const a = im.instanceMatrix.array;
+  const o = idx * 16;
+  const cx = rx === 0 ? 1 : Math.cos(rx);
+  const sx = rx === 0 ? 0 : Math.sin(rx);
+  a[o]      = cy;       a[o + 1]  = 0;   a[o + 2]  = -sy;     a[o + 3]  = 0;
+  a[o + 4]  = sy * sx;  a[o + 5]  = cx;  a[o + 6]  = cy * sx; a[o + 7]  = 0;
+  a[o + 8]  = sy * cx;  a[o + 9]  = -sx; a[o + 10] = cy * cx; a[o + 11] = 0;
+  a[o + 12] = mx + cy * ox + sy * oz;
+  a[o + 13] = my + oy;
+  a[o + 14] = mz - sy * ox + cy * oz;
+  a[o + 15] = 1;
+}
+
+function _writeNpcColor(im, idx, isHurt) {
+  if (!im.instanceColor) return false;
+  const c = im.instanceColor.array;
+  const o = idx * 3;
+  const g = isHurt ? 0.3215 : 1;
+  if (c[o] !== 1 || c[o + 1] !== g || c[o + 2] !== g) {
+    c[o] = 1; c[o + 1] = g; c[o + 2] = g;
+    return true;
+  }
+  return false;
+}
 
 function lerpAngle(cur, target, t) {
   let diff = target - cur;
@@ -162,13 +197,14 @@ const MOB_TYPES = {
     size: [0.68, 1.92, 0.68], villager: true, drop: ['emerald'], xp: 3
   },
   villager_soldier: {
-    label: 'Villager Soldier', hostile: false, hp: 22, speed: 2.75, dmg: 4, color: 0x7c8798, headColor: 0xd19f7b,
+    label: 'Villager Soldier', hostile: false, hp: 34, speed: 3.85, dmg: 6, color: 0x7c8798, headColor: 0xd19f7b,
     size: [0.68, 1.92, 0.68], villager: true, soldier: true, guard: true,
     drop: ['iron_helmet', 'iron_chestplate', 'iron_sword'], xp: 6
   },
   iron_golem: {
-    label: 'Iron Golem', hostile: false, hp: 80, speed: 1.95, dmg: 9, color: 0xd8dce0, headColor: 0xc5cad1,
-    size: [1.15, 2.55, 0.95], golem: true, guard: true, drop: ['iron_ingot', 'iron_ingot', 'flower_red'], xp: 8
+    label: 'Iron Golem', hostile: false, hp: 160, speed: 4.1, dmg: 14, color: 0xd8dce0, headColor: 0xc5cad1,
+    size: [1.15, 2.55, 0.95], golem: true, guard: true, noKnockback: true,
+    drop: ['iron_ingot', 'iron_ingot', 'flower_red'], xp: 14
   },
 
   // Hostile Night Mobs (Upgraded Detailed 3D Models!)
@@ -190,7 +226,35 @@ const MOB_TYPES = {
   }
 };
 
+// Scale BoxGeometry UVs proportionally to each face's true physical dimensions (w, h, d)
+// so repeating 8x8 low-poly mob coat textures render as crisp 1:1 square pixels — ZERO stretched limbs!
+function applySquarePixelUVs(geo, density = 1.25) {
+  if (!geo || geo.type !== 'BoxGeometry' || !geo.parameters || geo.userData._squareUvApplied) return;
+  const uv = geo.attributes.uv;
+  if (!uv || uv.count !== 24) return;
+  const { width: w, height: h, depth: d } = geo.parameters;
+  const faceDims = [
+    [d, h], [d, h], // +X, -X
+    [w, d], [w, d], // +Y, -Y
+    [w, h], [w, h]  // +Z, -Z
+  ];
+  for (let f = 0; f < 6; f++) {
+    const uScale = faceDims[f][0] * density;
+    const vScale = faceDims[f][1] * density;
+    const base = f * 4;
+    for (let k = 0; k < 4; k++) {
+      const idx = base + k;
+      uv.setXY(idx, uv.getX(idx) * uScale, uv.getY(idx) * vScale);
+    }
+  }
+  uv.needsUpdate = true;
+  geo.userData._squareUvApplied = true;
+}
+
 function addShadowMesh(parent, geo, mat, x, y, z, cast = true) {
+  if (mat && mat.map && mat.map.wrapS === THREE.RepeatWrapping && geo && geo.type === 'BoxGeometry') {
+    applySquarePixelUVs(geo, 1.25);
+  }
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
   m.castShadow = cast;
@@ -918,14 +982,13 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(group, new THREE.BoxGeometry(0.32, 0.08, 0.42), bandMat, 0, 0.66, -0.34, false);
     // Thorax waist
     addShadowMesh(group, new THREE.BoxGeometry(0.42, 0.30, 0.30), headMat, 0, 0.38, 0.12);
-    // Articulated head with 6 glowing red eyes & fangs!
+    // Articulated head with crisp 8x8 low-poly pixel-art spider face (no protruding 3D eyes!)
     headGroup = new THREE.Group();
     headGroup.position.set(0, 0.40, 0.34);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.44, 0.34, 0.38), headMat, 0, 0, 0.06);
-    // 6 glowing crimson spider eyes
-    for (const [ex, ey, sz] of [[-0.12, 0.07, 0.075], [0.12, 0.07, 0.075], [-0.045, 0.08, 0.055], [0.045, 0.08, 0.055], [-0.16, -0.02, 0.05], [0.16, -0.02, 0.05]]) {
-      addShadowMesh(headGroup, new THREE.BoxGeometry(sz, sz, 0.04), glowEyeMat, ex, ey, 0.255, false);
-    }
+    const spiderFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('spider'), color: 0xffffff })
+      : headMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.44, 0.34, 0.38), [headMat, headMat, headMat, headMat, spiderFaceMat, headMat], 0, 0, 0.06);
     // Mandibles / fangs
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.14, 0.10), fangMat, -0.10, -0.13, 0.25, false);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.14, 0.10), fangMat, 0.10, -0.13, 0.25, false);
@@ -968,17 +1031,13 @@ function createMobMesh(type, options = {}) {
     // Tall iconic slim Creeper torso
     addShadowMesh(group, new THREE.BoxGeometry(0.48, 0.82, 0.28), bodyMat, 0, 0.85, 0);
 
-    // Articulated Creeper Head with Iconic Recessed Pixel Face!
+    // Articulated Creeper Head with crisp 8x8 low-poly pixel-art Creeper face!
     headGroup = new THREE.Group();
     headGroup.position.set(0, 1.26, 0);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.50, 0.50, 0.50), headMat, 0, 0.25, 0);
-    // Iconic Creeper Face (eyes + center bridge + inverted-U frown!)
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.12, 0.12, 0.03), faceDarkMat, -0.12, 0.31, 0.25, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.12, 0.12, 0.03), faceDarkMat, 0.12, 0.31, 0.25, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.12, 0.16, 0.03), faceDarkMat, 0, 0.20, 0.25, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.24, 0.10, 0.03), faceDarkMat, 0, 0.15, 0.25, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.14, 0.03), faceDarkMat, -0.11, 0.10, 0.25, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.14, 0.03), faceDarkMat, 0.11, 0.10, 0.25, false);
+    const creeperFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('creeper'), color: 0xffffff })
+      : headMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.50, 0.50, 0.50), [headMat, headMat, headMat, headMat, creeperFaceMat, headMat], 0, 0.25, 0);
     group.add(headGroup);
   } else if (type === 'skeleton') {
     // 40x Upgraded Articulated 3D Anatomical Skeleton with Ribcage, Spine, Skull & 3D Bow!
@@ -1033,14 +1092,13 @@ function createMobMesh(type, options = {}) {
       arms.push(armPiv);
     }
 
-    // Articulated Detailed Skull with Deep Hollow Sockets & Grimacing Jaw!
+    // Articulated Skeleton Skull with crisp 8x8 low-poly pixel-art skull face!
     headGroup = new THREE.Group();
     headGroup.position.set(0, 1.40, 0);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.46, 0.46, 0.46), headMat, 0, 0.23, 0);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.12, 0.10, 0.04), hollowMat, -0.11, 0.25, 0.225, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.12, 0.10, 0.04), hollowMat, 0.11, 0.25, 0.225, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.06, 0.04), hollowMat, 0, 0.16, 0.225, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.28, 0.06, 0.04), hollowMat, 0, 0.08, 0.225, false);
+    const skelFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('skeleton'), color: 0xffffff })
+      : headMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.46, 0.46, 0.46), [headMat, headMat, headMat, headMat, skelFaceMat, headMat], 0, 0.23, 0);
     group.add(headGroup);
   } else if (def.humanoid) {
     // 40x Upgraded Detailed Textured Articulated Zombie!
@@ -1083,18 +1141,13 @@ function createMobMesh(type, options = {}) {
       arms.push(armPiv);
     }
 
-    // Articulated Zombie Head with Dark Hair Cap, Furrowed Brow & Hollow Eyes!
+    // Articulated Zombie Head with crisp 8x8 low-poly pixel-art Zombie face (no protruding glowing eyes!)
     headGroup = new THREE.Group();
     headGroup.position.set(0, 1.40, 0);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.46, 0.46, 0.46), skinMat, 0, 0.23, 0);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.48, 0.12, 0.48), hairMat, 0, 0.42, 0, false);
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.40, 0.05, 0.04), hairMat, 0, 0.31, 0.23, false);
-    // Hollow dark sockets + faint eerie green undead glint
-    for (const ex of [-0.11, 0.11]) {
-      addShadowMesh(headGroup, new THREE.BoxGeometry(0.11, 0.08, 0.03), socketMat, ex, 0.24, 0.23, false);
-      addShadowMesh(headGroup, new THREE.BoxGeometry(0.045, 0.045, 0.035), eerieEyeMat, ex, 0.24, 0.234, false);
-    }
-    addShadowMesh(headGroup, new THREE.BoxGeometry(0.18, 0.06, 0.03), socketMat, 0, 0.10, 0.23, false);
+    const zombieFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('zombie'), color: 0xffffff })
+      : skinMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.46, 0.46, 0.46), [skinMat, skinMat, hairMat, skinMat, zombieFaceMat, skinMat], 0, 0.23, 0);
     group.add(headGroup);
   } else {
     // Upgraded Textured Pixel-Art Pig, Cow, Sheep, Chicken!
@@ -1497,10 +1550,10 @@ export class EntityManager {
             return true;
           }
           // Authentic 1.5-block tall Fence & Closed Fence Gate barrier keeps animals safely penned!
-          if (by === minY) {
+          if (by === minY && y < by + 0.48) {
             const below = this.world.getBlock(bx, by - 1, bz);
             if (isFenceOrGate(below) && !(isFenceGateBlock(below) && this.world.isFenceGateOpenAt(bx, by - 1, bz))) {
-              if (y < by + 0.48) return true;
+              return true;
             }
           }
         }
@@ -1509,36 +1562,36 @@ export class EntityManager {
     return false;
   }
 
-  // Ground support check across the mob's 4 base corners (never treat doors or open fence gates as solid floors!)
+  // Ground support check across the mob's 4 base corners (unrolled, zero-GC!)
   hasSolidBelow(x, y, z, halfW) {
     const by = Math.floor(y);
-    const xs = [x - halfW * 0.85, x + halfW * 0.85];
-    const zs = [z - halfW * 0.85, z + halfW * 0.85];
-    for (const px of xs) {
-      for (const pz of zs) {
-        const bid = this.world.getBlock(px, by, pz);
-        if (isBlockSolid(bid)) {
-          if (isDoorBlock(bid)) continue;
-          if (isFenceGateBlock(bid) && this.world.isFenceGateOpenAt(px, by, pz)) continue;
-          return true;
-        }
-      }
-    }
+    const hw = halfW * 0.85;
+    const x0 = x - hw, x1 = x + hw;
+    const z0 = z - hw, z1 = z + hw;
+    const w = this.world;
+    let bid = w.getBlock(x0, by, z0);
+    if (isBlockSolid(bid) && !isDoorBlock(bid) && !(isFenceGateBlock(bid) && w.isFenceGateOpenAt(x0, by, z0))) return true;
+    bid = w.getBlock(x0, by, z1);
+    if (isBlockSolid(bid) && !isDoorBlock(bid) && !(isFenceGateBlock(bid) && w.isFenceGateOpenAt(x0, by, z1))) return true;
+    bid = w.getBlock(x1, by, z0);
+    if (isBlockSolid(bid) && !isDoorBlock(bid) && !(isFenceGateBlock(bid) && w.isFenceGateOpenAt(x1, by, z0))) return true;
+    bid = w.getBlock(x1, by, z1);
+    if (isBlockSolid(bid) && !isDoorBlock(bid) && !(isFenceGateBlock(bid) && w.isFenceGateOpenAt(x1, by, z1))) return true;
     return false;
   }
 
   // Verify a full 3D water volume for fish so they never clip riverbanks or swim in lava!
   isWaterVolume(x, y, z, pad = 0.32) {
-    const pts = [
-      [x, y, z],
-      [x - pad, y, z], [x + pad, y, z],
-      [x, y, z - pad], [x, y, z + pad],
-      [x, y + 0.22, z], [x, y - 0.22, z]
-    ];
-    for (const [px, py, pz] of pts) {
-      if (this.world.getBlock(px, py, pz) !== BLOCK.WATER) return false;
-    }
-    return true;
+    const w = this.world;
+    return (
+      w.getBlock(x, y, z) === BLOCK.WATER &&
+      w.getBlock(x - pad, y, z) === BLOCK.WATER &&
+      w.getBlock(x + pad, y, z) === BLOCK.WATER &&
+      w.getBlock(x, y, z - pad) === BLOCK.WATER &&
+      w.getBlock(x, y, z + pad) === BLOCK.WATER &&
+      w.getBlock(x, y + 0.22, z) === BLOCK.WATER &&
+      w.getBlock(x, y - 0.22, z) === BLOCK.WATER
+    );
   }
 
   // Verify (sx, sy, sz) is genuine sunlit open-sky surface (NEVER inside a cave or under a roof/overhang!)
@@ -1782,6 +1835,7 @@ export class EntityManager {
       label,
       profession: prof ? prof.name : null,
       instancedNpc: useInstancedNpc,
+      _npcPoolKey: useInstancedNpc ? (type === 'villager' ? `villager_${prof ? prof.name : 'Farmer'}` : type) : null,
       baseColor,
       halfW,
       height,
@@ -1918,6 +1972,12 @@ export class EntityManager {
 
     for (let i = 0; i < this.mobs.length; i++) {
       const mob = this.mobs[i];
+      const maxReach = bestDist + 2.5;
+      if (
+        Math.abs(mob.pos.x - origin.x) > maxReach ||
+        Math.abs(mob.pos.z - origin.z) > maxReach ||
+        Math.abs(mob.pos.y - origin.y) > maxReach + 1.5
+      ) continue;
       const padXZ = Math.max(mob.def.size[0], mob.def.size[2]) * 0.62 + 0.16;
       const minX = mob.pos.x - padXZ;
       const maxX = mob.pos.x + padXZ;
@@ -2031,10 +2091,16 @@ export class EntityManager {
       mob.sleepBed = null;
       if (mob.mesh) mob.mesh.rotation.x = 0;
     }
-    mob.hp -= Math.max(1, damage || 2);
+    // Heavy iron armor resistance for Iron Golems & Armored Villager Soldiers
+    let finalDmg = Math.max(1, damage || 2);
+    if (mob.def.golem) {
+      finalDmg = Math.max(1, Math.round(finalDmg * 0.55));
+    } else if (mob.def.soldier) {
+      finalDmg = Math.max(1, Math.round(finalDmg * 0.78));
+    }
+    mob.hp -= finalDmg;
     mob.hurtFlash = 0.32;
     mob.hurtCd = 0.22;
-    mob.knockbackTimer = 0.36;
 
     // Normalize horizontal knockback direction so looking down at small animals STILL launches them back!
     let kx = knockDir ? knockDir.x : 0;
@@ -2051,9 +2117,13 @@ export class EntityManager {
       kz = dz / d;
     }
 
-    mob.vel.x = kx * 7.4;
-    mob.vel.z = kz * 7.4;
-    mob.vel.y = Math.max(mob.vel.y, 5.4);
+    // Iron Golems are immovable titans: hitting them deals ZERO knockback!
+    if (!mob.def.noKnockback && !mob.def.golem) {
+      mob.knockbackTimer = 0.36;
+      mob.vel.x = kx * 7.4;
+      mob.vel.z = kz * 7.4;
+      mob.vel.y = Math.max(mob.vel.y, 5.4);
+    }
     this.setMobTint(mob, 'hurt');
 
     // Authentic Village & City Garrison Defense:
@@ -2192,12 +2262,6 @@ export class EntityManager {
       this.populateInitialWildlife(player.pos);
     }
 
-    const DIFF_CFG = {
-      peaceful: { dmgMul: 0, spawnMul: 0, maxHostile: 0 },
-      easy:     { dmgMul: 0.65, spawnMul: 0.95, maxHostile: 14 },
-      normal:   { dmgMul: 1.0,  spawnMul: 1.45, maxHostile: 24 },
-      hard:     { dmgMul: 1.5,  spawnMul: 2.15, maxHostile: 36 }
-    };
     const difficulty = (gameRules && DIFF_CFG[gameRules.difficulty]) ? gameRules.difficulty : 'normal';
     const diffCfg = DIFF_CFG[difficulty];
     const mobRate = (gameRules && typeof gameRules.mobSpawnRate === 'number')
@@ -2209,7 +2273,9 @@ export class EntityManager {
     if (this.ambienceTimer <= 0) {
       this.ambienceTimer = 7 + Math.random() * 11;
       if (!sky.isNight() && sky.weather === 'clear' && this.sound.playBirdChirp) {
-        if (this.mobs.some((m) => m.type === 'bird')) this.sound.playBirdChirp();
+        for (let bi = 0; bi < this.mobs.length; bi++) {
+          if (this.mobs[bi].type === 'bird') { this.sound.playBirdChirp(); break; }
+        }
       }
     }
 
@@ -2220,88 +2286,93 @@ export class EntityManager {
       return this.world.chunks.has(this.world.chunkKey(cx, cz));
     };
 
-    // 0. Guaranteed Lively Village Population Spawning (waits for loaded chunks & cleanly respawns on return after distance despawn!)
-    for (const [vKey, v] of this.world.villageChunks.entries()) {
-      const d = Math.hypot(player.pos.x - v.x, player.pos.z - v.z);
-      if (d > 155 && v.spawned) {
-        // Player left village far behind -> allow clean re-population when returning!
-        v.spawned = false;
-      }
-      if (!v.spawned && d < 76 && isChunkLoadedAt(v.x, v.z)) {
-        // Count any already-living villagers/guards belonging to this village so we never duplicate
-        let liveVil = 0;
-        for (let mi = 0; mi < this.mobs.length; mi++) {
-          const mm = this.mobs[mi];
-          if ((mm.def.villager || mm.def.golem) && Math.hypot(mm.pos.x - v.x, mm.pos.z - v.z) < 48) liveVil++;
+    // 0. Throttle settlement & mega-structure population discovery checks to ~3 Hz instead of 60 Hz!
+    this._settlementCheckTimer = (this._settlementCheckTimer || 0) - dt;
+    if (this._settlementCheckTimer <= 0) {
+      this._settlementCheckTimer = 0.35;
+
+      // Guaranteed Lively Village Population Spawning
+      for (const v of this.world.villageChunks.values()) {
+        const d = Math.hypot(player.pos.x - v.x, player.pos.z - v.z);
+        if (d > 155 && v.spawned) {
+          v.spawned = false;
         }
-        v.spawned = true;
-        if (liveVil < 10) {
-          const spawns = [
-            ['villager', -3.5, 3.5, VILLAGER_PROFESSIONS[0]],
-            ['villager', 3.5, -3.5, VILLAGER_PROFESSIONS[1]],
-            ['villager', -2.5, -4.0, VILLAGER_PROFESSIONS[2]],
-            ['villager', 5.0, 2.5, VILLAGER_PROFESSIONS[3]],
-            ['villager', -6.5, 0.5, VILLAGER_PROFESSIONS[0]],
-            ['villager', 1.5, 6.0, VILLAGER_PROFESSIONS[1]],
-            ['villager', -12.0, 4.0, VILLAGER_PROFESSIONS[2]],
-            ['villager', 12.5, -3.0, VILLAGER_PROFESSIONS[3]],
-            ['villager', 4.0, -12.5, VILLAGER_PROFESSIONS[0]],
-            ['villager', -4.5, 13.0, VILLAGER_PROFESSIONS[1]],
-            ['villager', 10.5, 10.5, VILLAGER_PROFESSIONS[2]],
-            ['villager', -10.5, -10.5, VILLAGER_PROFESSIONS[3]],
-            ['villager_soldier', -5.5, 4.5, null],
-            ['villager_soldier', 5.5, -4.5, null],
-            ['villager_soldier', 0.5, -7.5, null],
-            ['villager_soldier', -7.5, -2.5, null],
-            ['iron_golem', 0.5, 5.5, null],
-            ['iron_golem', -5.5, -4.5, null]
-          ];
-          const needed = Math.max(0, spawns.length - liveVil);
-          for (let si = 0; si < needed; si++) {
-            const [mType, ox, oz, prof] = spawns[si];
-            this._pendingVillageSpawns.push({
-              mType,
-              sx: v.x + ox,
-              sz: v.z + oz,
-              baseY: v.y,
-              exactY: Boolean(v.exactY || v.isUnderground),
-              prof,
-              settlement: v
-            });
+        if (!v.spawned && d < 76 && isChunkLoadedAt(v.x, v.z)) {
+          let liveVil = 0;
+          for (let mi = 0; mi < this.mobs.length; mi++) {
+            const mm = this.mobs[mi];
+            if ((mm.def.villager || mm.def.golem) && Math.hypot(mm.pos.x - v.x, mm.pos.z - v.z) < 48) liveVil++;
+          }
+          v.spawned = true;
+          if (liveVil < 10) {
+            const spawns = [
+              ['villager', -3.5, 3.5, VILLAGER_PROFESSIONS[0]],
+              ['villager', 3.5, -3.5, VILLAGER_PROFESSIONS[1]],
+              ['villager', -2.5, -4.0, VILLAGER_PROFESSIONS[2]],
+              ['villager', 5.0, 2.5, VILLAGER_PROFESSIONS[3]],
+              ['villager', -6.5, 0.5, VILLAGER_PROFESSIONS[0]],
+              ['villager', 1.5, 6.0, VILLAGER_PROFESSIONS[1]],
+              ['villager', -12.0, 4.0, VILLAGER_PROFESSIONS[2]],
+              ['villager', 12.5, -3.0, VILLAGER_PROFESSIONS[3]],
+              ['villager', 4.0, -12.5, VILLAGER_PROFESSIONS[0]],
+              ['villager', -4.5, 13.0, VILLAGER_PROFESSIONS[1]],
+              ['villager', 10.5, 10.5, VILLAGER_PROFESSIONS[2]],
+              ['villager', -10.5, -10.5, VILLAGER_PROFESSIONS[3]],
+              ['villager_soldier', -5.5, 4.5, null],
+              ['villager_soldier', 5.5, -4.5, null],
+              ['villager_soldier', 0.5, -7.5, null],
+              ['villager_soldier', -7.5, -2.5, null],
+              ['iron_golem', 0.5, 5.5, null],
+              ['iron_golem', -5.5, -4.5, null]
+            ];
+            const needed = Math.max(0, spawns.length - liveVil);
+            for (let si = 0; si < needed; si++) {
+              const [mType, ox, oz, prof] = spawns[si];
+              this._pendingVillageSpawns.push({
+                mType,
+                sx: v.x + ox,
+                sz: v.z + oz,
+                baseY: v.y,
+                exactY: Boolean(v.exactY || v.isUnderground),
+                prof,
+                settlement: v
+              });
+            }
+          }
+        }
+      }
+
+      // 0b. Guaranteed Full-Physics Mega Castle, Great Pyramid & Mega City Populations
+      if (this.world.megaStructures && this.world.megaStructures.size > 0) {
+        for (const ms of this.world.megaStructures.values()) {
+          const d = Math.hypot(player.pos.x - ms.x, player.pos.z - ms.z);
+          if (!ms.discovered && d < ms.radius + 22) {
+            ms.discovered = true;
+            if (this.onDiscoverMega) this.onDiscoverMega(ms);
+          }
+          const isCity = ms.type === 'mega_city';
+          const resetDist = isCity ? 310 : 190;
+          const spawnDist = isCity ? 185 : 108;
+          if (d > resetDist && ms.crowdSpawned) {
+            ms.crowdSpawned = false;
+          }
+          if (!ms.crowdSpawned && d < spawnDist && isChunkLoadedAt(ms.x, ms.z)) {
+            let liveMega = 0;
+            const countR = ms.radius + 16;
+            for (let mi = 0; mi < this.mobs.length; mi++) {
+              const mm = this.mobs[mi];
+              if ((mm.def.villager || mm.def.golem) && Math.hypot(mm.pos.x - ms.x, mm.pos.z - ms.z) < countR) liveMega++;
+            }
+            ms.crowdSpawned = true;
+            const minTarget = isCity ? 140 : 56;
+            if (liveMega < minTarget) {
+              this._spawnMegaCrowd(ms, liveMega);
+            }
           }
         }
       }
     }
-
-    // 0b. Guaranteed Full-Physics Mega Castle, Great Pyramid & Mega City Populations (waits for loaded chunks!)
-    if (this.world.megaStructures && this.world.megaStructures.size > 0) {
-      for (const ms of this.world.megaStructures.values()) {
-        const d = Math.hypot(player.pos.x - ms.x, player.pos.z - ms.z);
-        if (!ms.discovered && d < ms.radius + 22) {
-          ms.discovered = true;
-          if (this.onDiscoverMega) this.onDiscoverMega(ms);
-        }
-        const isCity = ms.type === 'mega_city';
-        const resetDist = isCity ? 310 : 190;
-        const spawnDist = isCity ? 185 : 108;
-        if (d > resetDist && ms.crowdSpawned) {
-          ms.crowdSpawned = false;
-        }
-        // Only spawn once player is within loaded chunk radius AND center chunk is actually loaded!
-        if (!ms.crowdSpawned && d < spawnDist && isChunkLoadedAt(ms.x, ms.z)) {
-          let liveMega = 0;
-          const countR = ms.radius + 16;
-          for (let mi = 0; mi < this.mobs.length; mi++) {
-            const mm = this.mobs[mi];
-            if ((mm.def.villager || mm.def.golem) && Math.hypot(mm.pos.x - ms.x, mm.pos.z - ms.z) < countR) liveMega++;
-          }
-          ms.crowdSpawned = true;
-          const minTarget = isCity ? 140 : 56;
-          if (liveMega < minTarget) {
-            this._spawnMegaCrowd(ms, liveMega);
-          }
-        }
-      }
+    if (this.megaCrowds && this.megaCrowds.size > 0) {
       this._updateMegaCrowds(dt, player);
     }
 
@@ -2558,7 +2629,8 @@ export class EntityManager {
       const mag = Math.hypot(dirX, dirZ);
       if (mag < 0.04) return;
       const nx = dirX / mag, nz = dirZ / mag;
-      for (const probe of [0.55, 1.05, 1.55, 2.0]) {
+      for (let pi = 0; pi < DOOR_PROBES.length; pi++) {
+        const probe = DOOR_PROBES[pi];
         const bx = Math.floor(mob.pos.x + nx * probe);
         const bz = Math.floor(mob.pos.z + nz * probe);
         if (openDoorAtBlock(mob, bx, my, bz)) return;
@@ -2567,7 +2639,10 @@ export class EntityManager {
 
     const frameDt = dt;
     for (let i = this.mobs.length - 1; i >= 0; i--) {
+      if (i >= this.mobs.length) i = this.mobs.length - 1;
+      if (i < 0) break;
       const m = this.mobs[i];
+      if (!m) continue;
       if (difficulty === 'peaceful' && m.def.hostile) {
         this.removeMob(m);
         continue;
@@ -2810,16 +2885,16 @@ export class EntityManager {
         }
 
         // Priority 1: Provoked against Player (only if saw villager attack OR player hit this guard!)
-        // Priority 2: Closest Hostile Mob within 22 blocks (uses pre-filtered hostileList -> 98% fewer checks!)
+        // Priority 2: Closest Hostile Mob within 32 blocks (uses pre-filtered hostileList -> 98% fewer checks!)
         let guardTarget = null;
         let guardTargetIsPlayer = false;
-        let guardTargetDist = 24;
-        if (m.aggroPlayer && player.mode === 'survival' && !player.dead && distToPlayer < 44) {
+        let guardTargetDist = 34;
+        if (m.aggroPlayer && player.mode === 'survival' && !player.dead && distToPlayer < 48) {
           guardTarget = player;
           guardTargetIsPlayer = true;
           guardTargetDist = distToPlayer;
         } else if (hostileList.length > 0) {
-          let bestD2 = 22 * 22;
+          let bestD2 = 32 * 32;
           for (let hi = 0; hi < hostileList.length; hi++) {
             const hm = hostileList[hi];
             if (hm.hp <= 0) continue;
@@ -2841,26 +2916,28 @@ export class EntityManager {
           const tz = guardTarget.pos.z;
           const dx = tx - m.pos.x;
           const dz = tz - m.pos.z;
-          m.yaw = lerpAngle(m.yaw, Math.atan2(dx, dz), Math.min(1, dt * 12));
-          const reach = m.def.golem ? 2.15 : 1.75;
-          if (guardTargetDist > reach) {
-            const chSpd = m.def.speed * (m.def.golem ? 1.25 : 1.15);
+          m.yaw = lerpAngle(m.yaw, Math.atan2(dx, dz), Math.min(1, dt * 16));
+          const reach = m.def.golem ? 2.35 : 1.9;
+          // Full-speed relentless charge for BOTH Iron Golems & Armored Villager Soldiers (against Players AND Hostile Mobs!)
+          const chSpd = m.def.speed * (m.def.golem ? 1.38 : 1.35);
+          if (guardTargetDist > reach * 0.85) {
             moveX = Math.sin(m.yaw) * chSpd;
             moveZ = Math.cos(m.yaw) * chSpd;
-          } else if (m.attackCd <= 0) {
-            m.attackCd = m.def.golem ? 1.05 : 0.72;
+          }
+          if (guardTargetDist <= reach && m.attackCd <= 0) {
+            m.attackCd = m.def.golem ? 0.85 : 0.56;
             m.attackSwing = 1.0;
-            const gDmg = m.def.dmg || (m.def.golem ? 9 : 4);
+            const gDmg = m.def.dmg || (m.def.golem ? 14 : 6);
             const hLen = Math.max(0.01, Math.hypot(dx, dz));
             if (guardTargetIsPlayer) {
-              player.vel.x += (dx / hLen) * (m.def.golem ? 6.5 : 4.2);
-              player.vel.z += (dz / hLen) * (m.def.golem ? 6.5 : 4.2);
-              player.vel.y = Math.max(player.vel.y, m.def.golem ? 8.2 : 3.6);
+              player.vel.x += (dx / hLen) * (m.def.golem ? 7.8 : 4.8);
+              player.vel.z += (dz / hLen) * (m.def.golem ? 7.8 : 4.8);
+              player.vel.y = Math.max(player.vel.y, m.def.golem ? 9.0 : 3.8);
               player.takeDamage(gDmg, m.def.golem ? 'Flung by Iron Golem' : 'Slain by Villager Soldier');
             } else {
               const deadH = this.hitMob(guardTarget, gDmg, { x: dx / hLen, y: 0.6, z: dz / hLen }, null);
               if (!deadH && m.def.golem) {
-                guardTarget.vel.y = Math.max(guardTarget.vel.y, 9.2); // Iconic Minecraft Iron Golem sky-launch!
+                guardTarget.vel.y = Math.max(guardTarget.vel.y, 9.6); // Iconic Minecraft Iron Golem sky-launch!
               }
             }
           }
@@ -3506,20 +3583,25 @@ export class EntityManager {
 
       m.mesh.position.set(m.pos.x + creeperShakeX, m.pos.y, m.pos.z + creeperShakeZ);
       m.mesh.rotation.y = m.yaw;
+      const legs = m.legs;
       if (speedMag > 0.1) {
         m.walkPhase += dt * speedMag * (m.def.spider ? 5.2 : 3.6);
-        m.legs.forEach((leg, idx) => {
-          if (m.def.spider) {
-            leg.rotation.z = Math.sin(m.walkPhase + (idx % 2 === 0 ? 0 : Math.PI)) * 0.28;
-          } else {
-            leg.rotation.x = Math.sin(m.walkPhase + (idx % 2 === 0 ? 0 : Math.PI)) * 0.58;
+        const wp = m.walkPhase;
+        if (m.def.spider) {
+          for (let li = 0; li < legs.length; li++) {
+            legs[li].rotation.z = Math.sin(wp + ((li & 1) === 0 ? 0 : Math.PI)) * 0.28;
           }
-        });
+        } else {
+          for (let li = 0; li < legs.length; li++) {
+            legs[li].rotation.x = Math.sin(wp + ((li & 1) === 0 ? 0 : Math.PI)) * 0.58;
+          }
+        }
       } else {
-        m.legs.forEach((leg) => {
-          if (m.def.spider) leg.rotation.z *= 0.85;
-          else leg.rotation.x *= 0.85;
-        });
+        if (m.def.spider) {
+          for (let li = 0; li < legs.length; li++) legs[li].rotation.z *= 0.85;
+        } else {
+          for (let li = 0; li < legs.length; li++) legs[li].rotation.x *= 0.85;
+        }
       }
       // Articulated Arms: Villager Soldier Sword Slash, Skeleton Bow Draw, Zombie Reach!
       if (m.arms && m.arms.length === 2) {
@@ -3657,31 +3739,52 @@ export class EntityManager {
         continue;
       }
 
-      d.vel.y -= 18 * dt;
-      const nx = d.pos.x + d.vel.x * dt;
-      const nz = d.pos.z + d.vel.z * dt;
-      if (!isBlockSolid(this.world.getBlock(nx, d.pos.y, d.pos.z))) d.pos.x = nx;
-      else d.vel.x = 0;
-      if (!isBlockSolid(this.world.getBlock(d.pos.x, d.pos.y, nz))) d.pos.z = nz;
-      else d.vel.z = 0;
+      // Skip horizontal/vertical voxel collision when drop is already resting on solid ground (re-checks ground every 0.25s!)
+      if (d._resting) {
+        d._restCheck = (d._restCheck || 0) - dt;
+        if (d._restCheck <= 0) {
+          d._restCheck = 0.25;
+          if (!isBlockSolid(this.world.getBlock(d.pos.x, d.pos.y - 0.22, d.pos.z))) {
+            d._resting = false;
+          }
+        }
+      }
+      if (!d._resting) {
+        d.vel.y -= 18 * dt;
+        if (Math.abs(d.vel.x) > 0.005 || Math.abs(d.vel.z) > 0.005) {
+          const nx = d.pos.x + d.vel.x * dt;
+          const nz = d.pos.z + d.vel.z * dt;
+          if (!isBlockSolid(this.world.getBlock(nx, d.pos.y, d.pos.z))) d.pos.x = nx;
+          else d.vel.x = 0;
+          if (!isBlockSolid(this.world.getBlock(d.pos.x, d.pos.y, nz))) d.pos.z = nz;
+          else d.vel.z = 0;
+          d.vel.x *= 0.9;
+          d.vel.z *= 0.9;
+        } else {
+          d.vel.x = 0;
+          d.vel.z = 0;
+        }
 
-      d.vel.x *= 0.9;
-      d.vel.z *= 0.9;
-
-      const ny = d.pos.y + d.vel.y * dt;
-      if (d.vel.y < 0 && isBlockSolid(this.world.getBlock(d.pos.x, ny - 0.18, d.pos.z))) {
-        d.pos.y = Math.floor(ny - 0.18) + 1.18;
-        d.vel.y = 0;
-      } else {
-        d.pos.y = ny;
+        const ny = d.pos.y + d.vel.y * dt;
+        if (d.vel.y < 0 && isBlockSolid(this.world.getBlock(d.pos.x, ny - 0.18, d.pos.z))) {
+          d.pos.y = Math.floor(ny - 0.18) + 1.18;
+          d.vel.y = 0;
+          if (d.vel.x === 0 && d.vel.z === 0) {
+            d._resting = true;
+            d._restCheck = 0.25;
+          }
+        } else {
+          d.pos.y = ny;
+        }
       }
 
       _scratchV1.set(player.pos.x - d.pos.x, player.pos.y + 0.9 - d.pos.y, player.pos.z - d.pos.z);
       const dist = _scratchV1.length();
       const readyToPickup = d.age > (d.pickupDelay || 0.25);
-      const canFit = readyToPickup && player.inventory.canAccept(d.id, 1);
-      if (canFit && dist < 2.6 && dist > 0.001) {
+      const canFit = readyToPickup && dist < 2.6 && player.inventory.canAccept(d.id, 1);
+      if (canFit && dist > 0.001) {
         d.pos.addScaledVector(_scratchV1, (dt * 7.5) / dist);
+        d._resting = false;
       }
       if (canFit && dist < 0.85) {
         const res = player.inventory.addItemPartial(d.id, d.count, d.durability);
@@ -4141,32 +4244,6 @@ export class EntityManager {
     const fwdX = hasYaw ? -Math.sin(player.yaw) : 0;
     const fwdZ = hasYaw ? -Math.cos(player.yaw) : -1;
 
-    // Inline zero-allocation column-major 4x4 matrix writer: RotY(ry) * Translate(ox,oy,oz) * RotX(rx)
-    const writePart = (im, idx, mx, my, mz, cy, sy, ox, oy, oz, rx) => {
-      const a = im.instanceMatrix.array;
-      const o = idx * 16;
-      const cx = rx === 0 ? 1 : Math.cos(rx);
-      const sx = rx === 0 ? 0 : Math.sin(rx);
-      a[o]      = cy;       a[o + 1]  = 0;   a[o + 2]  = -sy;     a[o + 3]  = 0;
-      a[o + 4]  = sy * sx;  a[o + 5]  = cx;  a[o + 6]  = cy * sx; a[o + 7]  = 0;
-      a[o + 8]  = sy * cx;  a[o + 9]  = -sx; a[o + 10] = cy * cx; a[o + 11] = 0;
-      a[o + 12] = mx + cy * ox + sy * oz;
-      a[o + 13] = my + oy;
-      a[o + 14] = mz - sy * ox + cy * oz;
-      a[o + 15] = 1;
-    };
-    const writeColor = (im, idx, isHurt) => {
-      if (!im.instanceColor) return;
-      const c = im.instanceColor.array;
-      const o = idx * 3;
-      const r = 1, g = isHurt ? 0.3215 : 1, b = isHurt ? 0.3215 : 1;
-      if (c[o] !== r || c[o + 1] !== g || c[o + 2] !== b) {
-        c[o] = r; c[o + 1] = g; c[o + 2] = b;
-        return true;
-      }
-      return false;
-    };
-
     for (let i = 0; i < this.mobs.length; i++) {
       const m = this.mobs[i];
       if (!m.instancedNpc) continue;
@@ -4180,7 +4257,7 @@ export class EntityManager {
         if (dotFwd < 0 && dotFwd * dotFwd > d2 * 0.14) continue;
       }
 
-      const pKey = m.type === 'villager' ? `villager_${m.profession || 'Farmer'}` : m.type;
+      const pKey = m._npcPoolKey || (m.type === 'villager' ? `villager_${m.profession || 'Farmer'}` : m.type);
       const pool = pools[pKey];
       if (!pool || pool.count >= pool.cap) continue;
       const idx = pool.count++;
@@ -4209,9 +4286,9 @@ export class EntityManager {
         dummy.position.set(0.135, 0.62, 0); dummy.updateMatrix();
         finalMat.multiplyMatrices(rootMat, dummy.matrix);
         pool.legR.setMatrixAt(idx, finalMat);
-        if (writeColor(pool.robe, idx, isHurt) | writeColor(pool.bodyAcc, idx, isHurt) |
-            writeColor(pool.headAcc, idx, isHurt) | writeColor(pool.head, idx, isHurt) |
-            writeColor(pool.legL, idx, isHurt) | writeColor(pool.legR, idx, isHurt)) {
+        if (_writeNpcColor(pool.robe, idx, isHurt) | _writeNpcColor(pool.bodyAcc, idx, isHurt) |
+            _writeNpcColor(pool.headAcc, idx, isHurt) | _writeNpcColor(pool.head, idx, isHurt) |
+            _writeNpcColor(pool.legL, idx, isHurt) | _writeNpcColor(pool.legR, idx, isHurt)) {
           pool.colorDirty = true;
         }
         continue;
@@ -4228,43 +4305,43 @@ export class EntityManager {
       const ls = m.legSwing || 0;
 
       if (pool.kind === 'villager') {
-        writePart(pool.robe, idx, mx, my, mz, cy, sy, 0, 1.01, 0, 0);
-        writePart(pool.bodyAcc, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
-        writePart(pool.headAcc, idx, mx, my, mz, chy, shy, 0, 1.41, 0, hp);
+        _writeNpcPart(pool.robe, idx, mx, my, mz, cy, sy, 0, 1.01, 0, 0);
+        _writeNpcPart(pool.bodyAcc, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
+        _writeNpcPart(pool.headAcc, idx, mx, my, mz, chy, shy, 0, 1.41, 0, hp);
         // Head mesh sits at local (0, 0.29, 0) inside headAcc pivot
-        writePart(pool.head, idx, mx + shy * shp * 0.29, my + 1.41 + chp * 0.29, mz + chy * shp * 0.29, chy, shy, 0, 0, 0, hp);
-        writePart(pool.legL, idx, mx, my, mz, cy, sy, -0.135, 0.62, 0, ls);
-        writePart(pool.legR, idx, mx, my, mz, cy, sy, 0.135, 0.62, 0, -ls);
-        if (writeColor(pool.robe, idx, isHurt) | writeColor(pool.bodyAcc, idx, isHurt) |
-            writeColor(pool.headAcc, idx, isHurt) | writeColor(pool.head, idx, isHurt) |
-            writeColor(pool.legL, idx, isHurt) | writeColor(pool.legR, idx, isHurt)) {
+        _writeNpcPart(pool.head, idx, mx + shy * shp * 0.29, my + 1.41 + chp * 0.29, mz + chy * shp * 0.29, chy, shy, 0, 0, 0, hp);
+        _writeNpcPart(pool.legL, idx, mx, my, mz, cy, sy, -0.135, 0.62, 0, ls);
+        _writeNpcPart(pool.legR, idx, mx, my, mz, cy, sy, 0.135, 0.62, 0, -ls);
+        if (_writeNpcColor(pool.robe, idx, isHurt) | _writeNpcColor(pool.bodyAcc, idx, isHurt) |
+            _writeNpcColor(pool.headAcc, idx, isHurt) | _writeNpcColor(pool.head, idx, isHurt) |
+            _writeNpcColor(pool.legL, idx, isHurt) | _writeNpcColor(pool.legR, idx, isHurt)) {
           pool.colorDirty = true;
         }
       } else if (pool.kind === 'soldier') {
-        writePart(pool.body, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
-        writePart(pool.headAcc, idx, mx, my, mz, chy, shy, 0, 1.41, 0, hp);
-        writePart(pool.head, idx, mx + shy * shp * 0.29, my + 1.41 + chp * 0.29, mz + chy * shp * 0.29, chy, shy, 0, 0, 0, hp);
-        writePart(pool.legL, idx, mx, my, mz, cy, sy, -0.135, 0.62, 0, ls);
-        writePart(pool.legR, idx, mx, my, mz, cy, sy, 0.135, 0.62, 0, -ls);
-        writePart(pool.armL, idx, mx, my, mz, cy, sy, -0.38, 1.32, 0, m.armSwingL || 0);
-        writePart(pool.armR, idx, mx, my, mz, cy, sy, 0.38, 1.32, 0, m.armSwingR || -0.25);
-        if (writeColor(pool.body, idx, isHurt) | writeColor(pool.headAcc, idx, isHurt) |
-            writeColor(pool.head, idx, isHurt) | writeColor(pool.legL, idx, isHurt) |
-            writeColor(pool.legR, idx, isHurt) | writeColor(pool.armL, idx, isHurt) |
-            writeColor(pool.armR, idx, isHurt)) {
+        _writeNpcPart(pool.body, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
+        _writeNpcPart(pool.headAcc, idx, mx, my, mz, chy, shy, 0, 1.41, 0, hp);
+        _writeNpcPart(pool.head, idx, mx + shy * shp * 0.29, my + 1.41 + chp * 0.29, mz + chy * shp * 0.29, chy, shy, 0, 0, 0, hp);
+        _writeNpcPart(pool.legL, idx, mx, my, mz, cy, sy, -0.135, 0.62, 0, ls);
+        _writeNpcPart(pool.legR, idx, mx, my, mz, cy, sy, 0.135, 0.62, 0, -ls);
+        _writeNpcPart(pool.armL, idx, mx, my, mz, cy, sy, -0.38, 1.32, 0, m.armSwingL || 0);
+        _writeNpcPart(pool.armR, idx, mx, my, mz, cy, sy, 0.38, 1.32, 0, m.armSwingR || -0.25);
+        if (_writeNpcColor(pool.body, idx, isHurt) | _writeNpcColor(pool.headAcc, idx, isHurt) |
+            _writeNpcColor(pool.head, idx, isHurt) | _writeNpcColor(pool.legL, idx, isHurt) |
+            _writeNpcColor(pool.legR, idx, isHurt) | _writeNpcColor(pool.armL, idx, isHurt) |
+            _writeNpcColor(pool.armR, idx, isHurt)) {
           pool.colorDirty = true;
         }
       } else {
         // Iron Golem
-        writePart(pool.body, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
-        writePart(pool.head, idx, mx + sy * 0.06, my + 1.98, mz + cy * 0.06, chy, shy, 0, 0, 0, hp);
-        writePart(pool.legL, idx, mx, my, mz, cy, sy, -0.25, 0.94, 0, ls);
-        writePart(pool.legR, idx, mx, my, mz, cy, sy, 0.25, 0.94, 0, -ls);
-        writePart(pool.armL, idx, mx, my, mz, cy, sy, -0.70, 1.86, 0, m.armSwingL || 0);
-        writePart(pool.armR, idx, mx, my, mz, cy, sy, 0.70, 1.86, 0, m.armSwingR || 0);
-        if (writeColor(pool.body, idx, isHurt) | writeColor(pool.head, idx, isHurt) |
-            writeColor(pool.legL, idx, isHurt) | writeColor(pool.legR, idx, isHurt) |
-            writeColor(pool.armL, idx, isHurt) | writeColor(pool.armR, idx, isHurt)) {
+        _writeNpcPart(pool.body, idx, mx, my, mz, cy, sy, 0, 0, 0, 0);
+        _writeNpcPart(pool.head, idx, mx + sy * 0.06, my + 1.98, mz + cy * 0.06, chy, shy, 0, 0, 0, hp);
+        _writeNpcPart(pool.legL, idx, mx, my, mz, cy, sy, -0.25, 0.94, 0, ls);
+        _writeNpcPart(pool.legR, idx, mx, my, mz, cy, sy, 0.25, 0.94, 0, -ls);
+        _writeNpcPart(pool.armL, idx, mx, my, mz, cy, sy, -0.70, 1.86, 0, m.armSwingL || 0);
+        _writeNpcPart(pool.armR, idx, mx, my, mz, cy, sy, 0.70, 1.86, 0, m.armSwingR || 0);
+        if (_writeNpcColor(pool.body, idx, isHurt) | _writeNpcColor(pool.head, idx, isHurt) |
+            _writeNpcColor(pool.legL, idx, isHurt) | _writeNpcColor(pool.legR, idx, isHurt) |
+            _writeNpcColor(pool.armL, idx, isHurt) | _writeNpcColor(pool.armR, idx, isHurt)) {
           pool.colorDirty = true;
         }
       }
@@ -4274,8 +4351,8 @@ export class EntityManager {
       const p = pools[k];
       const vis = p.count > 0;
       const needColorUpload = p.colorDirty || p.count > p.prevCount;
-      for (const mk of ['robe', 'body', 'bodyAcc', 'head', 'headAcc', 'legL', 'legR', 'armL', 'armR']) {
-        const im = p[mk];
+      for (let pi = 0; pi < NPC_PART_KEYS.length; pi++) {
+        const im = p[NPC_PART_KEYS[pi]];
         if (!im) continue;
         im.count = p.count;
         im.visible = vis;

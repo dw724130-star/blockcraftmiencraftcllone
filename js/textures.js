@@ -49,6 +49,8 @@ export class TextureManager {
     this.hudIcons = {}; // name -> dataURL
     this.uiIcons = {}; // name -> dataURL (every UI button pixel art!)
     this.crackTextures = []; // 10 stages (0..9) of pixel-art block breaking cracks
+    // CPU-side pixel snapshots of every CanvasTexture so iOS/iPadOS Safari app-switch canvas eviction NEVER blanks textures or skins!
+    this._trackedCanvasTextures = [];
     this._iconScratch = document.createElement('canvas');
     this._iconScratch.width = 32;
     this._iconScratch.height = 32;
@@ -69,6 +71,7 @@ export class TextureManager {
     this.atlasTexture.minFilter = THREE.NearestFilter;
     this.atlasTexture.colorSpace = THREE.SRGBColorSpace;
     this.atlasTexture.generateMipmaps = false;
+    this._atlasTrackEntry = this._registerCanvasTex(this.atlasTexture, this.canvas, this.ctx, true);
 
     // Procedural LabPBR Companion Atlases (Normal Map + Roughness/Metalness/F0/Emission) preserving 100% of Minecraft pixel art!
     this.buildPBRAtlases();
@@ -79,50 +82,108 @@ export class TextureManager {
     this.buildUiIcons();
   }
 
+  // Stores a compact CPU-side ImageData snapshot + opaque canary pixel for any offscreen CanvasTexture
+  _registerCanvasTex(tex, canvas, ctx, isAtlas = false) {
+    if (!tex || !canvas || !ctx) return null;
+    try {
+      const w = canvas.width, h = canvas.height;
+      const snapshot = ctx.getImageData(0, 0, w, h);
+      const d = snapshot.data;
+      let probeX = 0, probeY = 0, hasOpaque = false;
+      for (let i = 3; i < d.length; i += 4) {
+        if (d[i] >= 128) {
+          const pxIdx = (i - 3) >> 2;
+          probeX = pxIdx % w;
+          probeY = (pxIdx / w) | 0;
+          hasOpaque = true;
+          break;
+        }
+      }
+      const entry = { tex, canvas, ctx, w, h, snapshot, probeX, probeY, hasOpaque, isAtlas };
+      this._trackedCanvasTextures.push(entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  // Fast O(1) canary check ensuring the 256x256 terrain atlas canvas wasn't evicted to blank by iOS Safari before drawing inventory icons!
+  ensureAtlasIntact() {
+    const e = this._atlasTrackEntry;
+    if (!e || !e.hasOpaque) return false;
+    try {
+      const a = e.ctx.getImageData(e.probeX, e.probeY, 1, 1).data[3];
+      if (a < 128) {
+        e.ctx.putImageData(e.snapshot, 0, 0);
+        e.tex.needsUpdate = true;
+        this.itemIcons = {};
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
   ensureGameplayTextures() {
     if (this._gameplayTexReady) return;
     this._gameplayTexReady = true;
     this.buildCrackTextures();
   }
 
-  // Re-uploads all CanvasTextures cleanly after iPad PWA/tab resume or WebGL context restore so textures NEVER go black!
-  markAllTexturesNeedsUpdate() {
-    const touch = (tex) => {
-      if (tex && tex.isTexture) tex.needsUpdate = true;
-    };
-    touch(this.atlasTexture);
-    touch(this.normalTexture);
-    touch(this.pbrTexture);
-    if (this.crackTextures) {
-      for (let i = 0; i < this.crackTextures.length; i++) touch(this.crackTextures[i]);
+  // Inspects every tracked offscreen CanvasTexture; restores CPU pixel snapshots if iOS/iPadOS evicted backing stores,
+  // and ONLY marks textures needsUpdate when restored or when forceUpload=true (real webglcontextrestored)!
+  verifyAndRestoreTextures(forceUpload = false) {
+    let restoredCount = 0;
+    let atlasRestored = false;
+    const list = this._trackedCanvasTextures || [];
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      let wasEvicted = false;
+      if (e.hasOpaque) {
+        try {
+          const a = e.ctx.getImageData(e.probeX, e.probeY, 1, 1).data[3];
+          if (a < 128) wasEvicted = true;
+        } catch {
+          wasEvicted = true;
+        }
+      }
+      if (wasEvicted) {
+        try {
+          e.ctx.putImageData(e.snapshot, 0, 0);
+          e.tex.needsUpdate = true;
+          restoredCount++;
+          if (e.isAtlas) atlasRestored = true;
+        } catch {}
+      } else if (forceUpload) {
+        e.tex.needsUpdate = true;
+      }
     }
-    if (this.itemTextures) {
-      for (const tex of Object.values(this.itemTextures)) touch(tex);
+    if (atlasRestored) {
+      this.itemIcons = {};
     }
-    if (this.mobCoatCache) {
-      for (const tex of Object.values(this.mobCoatCache)) touch(tex);
-    }
-    if (this.villagerTexCache) {
-      for (const bundle of Object.values(this.villagerTexCache)) {
-        if (bundle && typeof bundle === 'object') {
-          for (const tex of Object.values(bundle)) touch(tex);
+    if (forceUpload) {
+      const touch = (tex) => { if (tex && tex.isTexture) tex.needsUpdate = true; };
+      touch(this.atlasTexture);
+      touch(this.normalTexture);
+      touch(this.pbrTexture);
+      if (this._steveTextures) {
+        for (const tex of Object.values(this._steveTextures)) touch(tex);
+      }
+      if (this._skinTexCache) {
+        for (const bundle of Object.values(this._skinTexCache)) {
+          if (bundle && typeof bundle === 'object') for (const tex of Object.values(bundle)) touch(tex);
+        }
+      }
+      if (this._armorTexCache) {
+        for (const bundle of Object.values(this._armorTexCache)) {
+          if (bundle && typeof bundle === 'object') for (const tex of Object.values(bundle)) touch(tex);
         }
       }
     }
-    if (this._skinTexCache) {
-      for (const bundle of Object.values(this._skinTexCache)) {
-        if (bundle && typeof bundle === 'object') {
-          for (const tex of Object.values(bundle)) touch(tex);
-        }
-      }
-    }
-    if (this._armorTexCache) {
-      for (const bundle of Object.values(this._armorTexCache)) {
-        if (bundle && typeof bundle === 'object') {
-          for (const tex of Object.values(bundle)) touch(tex);
-        }
-      }
-    }
+    return { restoredCount, atlasRestored };
+  }
+
+  markAllTexturesNeedsUpdate(forceUpload = true) {
+    return this.verifyAndRestoreTextures(forceUpload);
   }
 
   addTile(name, drawFn) {
@@ -187,7 +248,8 @@ export class TextureManager {
       if (name === 'ice' || name === 'packed_ice') return { rough: 0.14, metal: 0.0, f0: 0.22, bump: 0.8, emit: 0.08, ore: false };
       if (name === 'lava') return { rough: 0.42, metal: 0.0, f0: 0.08, bump: 1.5, emit: 1.0, ore: false };
       if (name === 'glowstone') return { rough: 0.34, metal: 0.0, f0: 0.16, bump: 2.0, emit: 1.0, ore: false };
-      if (name === 'torch' || name === 'fire') return { rough: 0.75, metal: 0.0, f0: 0.04, bump: 1.0, emit: 0.85, ore: false };
+      if (name === 'torch' || name === 'torch_flame' || name === 'fire') return { rough: 0.65, metal: 0.0, f0: 0.04, bump: 0.9, emit: 0.95, ore: false };
+      if (name === 'torch_stick') return { rough: 0.82, metal: 0.0, f0: 0.04, bump: 1.8, emit: 0.0, ore: false };
       if (name === 'stone_bricks' || name === 'cobblestone' || name === 'mossy_cobblestone' || name === 'bricks') {
         return { rough: 0.64, metal: 0.0, f0: 0.09, bump: 2.85, emit: 0.0, ore: false };
       }
@@ -218,77 +280,83 @@ export class TextureManager {
       return { rough: 0.89, metal: 0.0, f0: 0.035, bump: 1.65, emit: 0.0, ore: false };
     };
 
-    const hBuf = new Float32Array(16 * 16);
+    // 8x8 Low-Poly PBR & Normal Synthesis (computes Sobel bevels on the exact 8x8 pixel grid & stamps 2x2 crisp blocks!)
+    const hBuf = new Float32Array(8 * 8);
     for (const [name, tile] of Object.entries(this.tileMap)) {
       const prof = getMatProfile(name);
       const ox = tile.ox;
       const oy = tile.oy;
 
-      // 1. Extract tile heightfield from pixel luminance
-      for (let ly = 0; ly < 16; ly++) {
-        for (let lx = 0; lx < 16; lx++) {
-          const p = ((oy + ly) * W + (ox + lx)) * 4;
+      // 1. Extract 8x8 tile heightfield from pixel luminance
+      for (let gy = 0; gy < 8; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          const p = ((oy + (gy << 1)) * W + (ox + (gx << 1))) * 4;
           const r = src[p] / 255, g = src[p + 1] / 255, b = src[p + 2] / 255;
-          hBuf[ly * 16 + lx] = r * 0.299 + g * 0.587 + b * 0.114;
+          hBuf[gy * 8 + gx] = r * 0.299 + g * 0.587 + b * 0.114;
         }
       }
 
-      // 2. Sobel micro-bevel normal + per-texel PBR roughness/metalness/emission modulation!
-      for (let ly = 0; ly < 16; ly++) {
-        const ym = (ly + 15) & 15;
-        const yp = (ly + 1) & 15;
-        for (let lx = 0; lx < 16; lx++) {
-          const xm = (lx + 15) & 15;
-          const xp = (lx + 1) & 15;
+      // 2. 8x8 Sobel micro-bevel normal + per-8x8-texel PBR roughness/metalness/emission!
+      for (let gy = 0; gy < 8; gy++) {
+        const ym = (gy + 7) & 7;
+        const yp = (gy + 1) & 7;
+        for (let gx = 0; gx < 8; gx++) {
+          const xm = (gx + 7) & 7;
+          const xp = (gx + 1) & 7;
 
-          const tl = hBuf[ym * 16 + xm], tc = hBuf[ym * 16 + lx], tr = hBuf[ym * 16 + xp];
-          const ml = hBuf[ly * 16 + xm], mc = hBuf[ly * 16 + lx], mr = hBuf[ly * 16 + xp];
-          const bl = hBuf[yp * 16 + xm], bc = hBuf[yp * 16 + lx], br = hBuf[yp * 16 + xp];
+          const tl = hBuf[ym * 8 + xm], tc = hBuf[ym * 8 + gx], tr = hBuf[ym * 8 + xp];
+          const ml = hBuf[gy * 8 + xm], mc = hBuf[gy * 8 + gx], mr = hBuf[gy * 8 + xp];
+          const bl = hBuf[yp * 8 + xm], bc = hBuf[yp * 8 + gx], br = hBuf[yp * 8 + xp];
 
           const dx = (tr + 2 * mr + br) - (tl + 2 * ml + bl);
           const dy = (bl + 2 * bc + br) - (tl + 2 * tc + tr);
-          let nx = -dx * prof.bump;
-          let ny = dy * prof.bump;
+          let nx = -dx * prof.bump * 0.85;
+          let ny = dy * prof.bump * 0.85;
           let nz = 1.0;
           const invLen = 1.0 / Math.hypot(nx, ny, nz);
           nx *= invLen; ny *= invLen; nz *= invLen;
 
-          const p = ((oy + ly) * W + (ox + lx)) * 4;
-          nData[p] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
-          nData[p + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
-          nData[p + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
-          nData[p + 3] = 255;
-
-          const r = src[p] / 255, g = src[p + 1] / 255, b = src[p + 2] / 255;
+          const p0 = ((oy + (gy << 1)) * W + (ox + (gx << 1))) * 4;
+          const r = src[p0] / 255, g = src[p0 + 1] / 255, b = src[p0 + 2] / 255;
           const sat = Math.max(r, g, b) - Math.min(r, g, b);
-          // Micro-variation: mortar crevices (darker mc) are rougher, raised bevels are subtly glossier!
-          let rough = Math.max(0.06, Math.min(0.98, prof.rough + (0.5 - mc) * 0.24));
+          let rough = Math.max(0.06, Math.min(0.98, prof.rough + (0.5 - mc) * 0.22));
           let metal = prof.metal;
           let f0 = prof.f0;
           let emit = prof.emit;
 
-          // Make ore crystal veins glow & sparkle clearly inside dark caves while surrounding rock stays natural stone!
           if (prof.ore && (sat > 0.12 || (name === 'coal_ore' && mc < 0.25) || (name === 'iron_ore' && mc > 0.56))) {
             rough = name === 'coal_ore' ? 0.38 : 0.16;
             metal = name === 'diamond_ore' ? 0.28 : (name === 'coal_ore' ? 0.12 : 0.85);
             f0 = name === 'coal_ore' ? 0.16 : 0.86;
             emit = name === 'diamond_ore' ? 0.96 : (name === 'gold_ore' ? 0.86 : (name === 'iron_ore' ? 0.72 : 0.62));
           }
-          // Mask emission strictly onto hot glowing texels (lava magma, glowstone crystals, furnace embers, torch flame!)
           if (name === 'furnace_front') {
-            emit = (r > 0.72 && r - b > 0.35) ? 0.95 : 0.0;
+            emit = (r > 0.70 && r - b > 0.30) ? 0.95 : 0.0;
           } else if (name === 'torch') {
-            emit = ly < 6 ? 1.0 : 0.0;
+            emit = gy < 3 ? 1.0 : 0.0;
+          } else if (name === 'torch_flame') {
+            emit = 1.0;
           } else if (name === 'lava') {
             emit = Math.min(1.0, 0.55 + mc * 0.65);
           } else if (name === 'glowstone') {
             emit = Math.min(1.0, 0.45 + mc * 0.72);
           }
 
-          pData[p] = Math.round(rough * 255);
-          pData[p + 1] = Math.round(metal * 255);
-          pData[p + 2] = Math.round(f0 * 255);
-          pData[p + 3] = Math.round(Math.max(0, Math.min(1, emit)) * 255);
+          const nR = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+          const nG = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+          const nB = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+          const pR = Math.round(rough * 255);
+          const pG = Math.round(metal * 255);
+          const pB = Math.round(f0 * 255);
+          const pA = Math.round(Math.max(0, Math.min(1, emit)) * 255);
+
+          for (let sy = 0; sy < 2; sy++) {
+            for (let sx = 0; sx < 2; sx++) {
+              const p = ((oy + (gy << 1) + sy) * W + (ox + (gx << 1) + sx)) * 4;
+              nData[p] = nR; nData[p + 1] = nG; nData[p + 2] = nB; nData[p + 3] = 255;
+              pData[p] = pR; pData[p + 1] = pG; pData[p + 2] = pB; pData[p + 3] = pA;
+            }
+          }
         }
       }
     }
@@ -301,12 +369,14 @@ export class TextureManager {
     this.normalTexture.minFilter = THREE.NearestFilter;
     this.normalTexture.colorSpace = THREE.NoColorSpace;
     this.normalTexture.generateMipmaps = false;
+    this._registerCanvasTex(this.normalTexture, this.normalCanvas, nCtx, false);
 
     this.pbrTexture = new THREE.CanvasTexture(this.pbrCanvas);
     this.pbrTexture.magFilter = THREE.NearestFilter;
     this.pbrTexture.minFilter = THREE.NearestFilter;
     this.pbrTexture.colorSpace = THREE.NoColorSpace;
     this.pbrTexture.generateMipmaps = false;
+    this._registerCanvasTex(this.pbrTexture, this.pbrCanvas, pCtx, false);
   }
 
   buildAtlas() {
@@ -1295,10 +1365,328 @@ export class TextureManager {
       px(c, x, y, 5, 5, '#3b3c44', 6, 6);
       px(c, x, y, 6, 6, '#696b78', 4, 4);
     });
+
+    // Dedicated 3D Torch Stick & Glowing Flame 8x8 tiles (for crisp 8x8 placed 3D torches!)
+    this.addTile('torch_stick', (c, x, y) => {
+      const p8 = (gx, gy, col, gw = 1, gh = 1) => px(c, x, y, gx * 2, gy * 2, col, gw * 2, gh * 2);
+      p8(0, 0, '#7c5832', 8, 8);
+      for (let gy = 0; gy < 8; gy++) {
+        p8(0, gy, gy & 1 ? '#5c3f22' : '#6b4a29', 2, 1);
+        p8(2, gy, gy & 1 ? '#966d42' : '#855f36', 4, 1);
+        p8(6, gy, gy & 1 ? '#6b4a29' : '#593c20', 2, 1);
+      }
+      // Charred charcoal collar at top of torch stick
+      p8(0, 0, '#2a221d', 8, 1);
+      p8(1, 1, '#473628', 6, 1);
+    });
+    this.addTile('torch_flame', (c, x, y) => {
+      const p8 = (gx, gy, col, gw = 1, gh = 1) => px(c, x, y, gx * 2, gy * 2, col, gw * 2, gh * 2);
+      p8(0, 0, '#ff8c1a', 8, 8);
+      p8(0, 0, '#e6550d', 8, 1);
+      p8(0, 7, '#d9480f', 8, 1);
+      p8(1, 1, '#ffb732', 6, 6);
+      p8(2, 2, '#ffe66d', 4, 4);
+      p8(3, 3, '#fffde0', 2, 2);
+    });
+
+    // Preserve untouched 16x16 atlas copy strictly for 2D Inventory/Hotbar icons ("dont change the 2d ones")!
+    this._iconCanvas = document.createElement('canvas');
+    this._iconCanvas.width = this.canvas.width;
+    this._iconCanvas.height = this.canvas.height;
+    this._iconCanvasCtx = this._iconCanvas.getContext('2d');
+    this._iconCanvasCtx.imageSmoothingEnabled = false;
+    this._iconCanvasCtx.drawImage(this.canvas, 0, 0);
+    this._iconAtlasTrackEntry = this._registerCanvasTex({ isTexture: false, needsUpdate: false }, this._iconCanvas, this._iconCanvasCtx, false);
+
+    // Convert EVERY 3D atlas tile into crisp, iconic Low-Poly 8x8 pixel art!
+    this._applyLowPoly8x8Atlas();
   }
 
-  // Lazy on-demand 16x16 (32x32) icon caching — cuts initial startup time dramatically!
+  // Quantizes every 16x16 terrain tile in this.canvas into an exact 8x8 crisp pixel grid (2x2 identical texel blocks)
+  // and applies hand-crafted 8x8 overrides for high-detail blocks (doors, planks/fences, torches, glass, furnace, chest, craft, TNT, bricks)!
+  _applyLowPoly8x8Atlas() {
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const img = this.ctx.getImageData(0, 0, W, H);
+    const data = img.data;
+
+    const THIN_CUTOUT = new Set(['glass', 'ladder', 'torch', 'tall_grass', 'flower_red', 'flower_yellow', 'fire']);
+    const ORE_TILES = new Set(['coal_ore', 'iron_ore', 'gold_ore', 'diamond_ore']);
+
+    for (const [name, tile] of Object.entries(this.tileMap)) {
+      if (name === 'torch_stick' || name === 'torch_flame') continue;
+      const ox = tile.ox, oy = tile.oy;
+      const isThin = THIN_CUTOUT.has(name) || name.startsWith('wheat_stage_');
+      const isOre = ORE_TILES.has(name);
+      const isLeaf = name.endsWith('_leaves');
+
+      for (let gy = 0; gy < 8; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          const sx0 = ox + (gx << 1);
+          const sy0 = oy + (gy << 1);
+          const idxs = [
+            (sy0 * W + sx0) * 4,
+            (sy0 * W + sx0 + 1) * 4,
+            ((sy0 + 1) * W + sx0) * 4,
+            ((sy0 + 1) * W + sx0 + 1) * 4
+          ];
+
+          let opaqueCnt = 0;
+          for (let k = 0; k < 4; k++) {
+            if (data[idxs[k] + 3] >= 128) opaqueCnt++;
+          }
+
+          let outR = 0, outG = 0, outB = 0, outA = 0;
+          const keepOpaque = isThin ? (opaqueCnt >= 1) : (opaqueCnt >= 2);
+          if (keepOpaque) {
+            outA = 255;
+            if (isOre) {
+              // Pick the boldest mineral-crystal pixel in the 2x2 block so ores pop crisply at 8x8!
+              let bestK = -1, bestScore = -1;
+              for (let k = 0; k < 4; k++) {
+                const p = idxs[k];
+                if (data[p + 3] < 128) continue;
+                const r = data[p], g = data[p + 1], b = data[p + 2];
+                const sat = Math.max(r, g, b) - Math.min(r, g, b);
+                const lum = (r * 3 + g * 6 + b) / 10;
+                const score = name === 'coal_ore' ? (255 - lum) : (sat * 2.2 + Math.abs(lum - 128));
+                if (score > bestScore) { bestScore = score; bestK = k; }
+              }
+              const bp = idxs[bestK >= 0 ? bestK : 0];
+              outR = data[bp]; outG = data[bp + 1]; outB = data[bp + 2];
+            } else {
+              // Crisp representative pixel (prefers higher-contrast/vivid opaque texel over muddy averaging!)
+              let sumR = 0, sumG = 0, sumB = 0;
+              for (let k = 0; k < 4; k++) {
+                const p = idxs[k];
+                if (data[p + 3] < 128) continue;
+                sumR += data[p]; sumG += data[p + 1]; sumB += data[p + 2];
+              }
+              const avgR = sumR / opaqueCnt, avgG = sumG / opaqueCnt, avgB = sumB / opaqueCnt;
+              // Pick the actual source pixel closest to a slightly contrast-boosted target -> stays sharp & faithful!
+              let pickIdx = idxs[0];
+              let bestDist = 1e9;
+              for (let k = 0; k < 4; k++) {
+                const p = idxs[k];
+                if (data[p + 3] < 128) continue;
+                const dr = data[p] - avgR, dg = data[p + 1] - avgG, db = data[p + 2] - avgB;
+                const d2 = dr * dr + dg * dg + db * db;
+                if (d2 < bestDist) { bestDist = d2; pickIdx = p; }
+              }
+              outR = data[pickIdx]; outG = data[pickIdx + 1]; outB = data[pickIdx + 2];
+              if (isLeaf && opaqueCnt === 2 && ((gx + gy) & 1) === 1 && pxHash(gx, gy, ox + oy) < 0.32) {
+                outA = 0;
+              }
+            }
+          }
+
+          for (let k = 0; k < 4; k++) {
+            const p = idxs[k];
+            data[p] = outR; data[p + 1] = outG; data[p + 2] = outB; data[p + 3] = outA;
+          }
+        }
+      }
+    }
+    this.ctx.putImageData(img, 0, 0);
+
+    // Hand-crafted crisp 8x8 Artisan Overrides for iconic structured blocks (Planks/Fences, Doors, Glass, Torch, Ladder, Furnace, Craft, Chest, TNT, Bricks, Grass Side)
+    const c = this.ctx;
+    const draw8 = (tileName, fn) => {
+      const t = this.tileMap[tileName];
+      if (!t) return;
+      c.clearRect(t.ox, t.oy, 16, 16);
+      const p8 = (gx, gy, col, gw = 1, gh = 1) => {
+        c.fillStyle = col;
+        c.fillRect(t.ox + gx * 2, t.oy + gy * 2, gw * 2, gh * 2);
+      };
+      const clr8 = (gx, gy, gw = 1, gh = 1) => {
+        c.clearRect(t.ox + gx * 2, t.oy + gy * 2, gw * 2, gh * 2);
+      };
+      fn(p8, clr8);
+    };
+
+    // 1. All 6 Wood Planks (4 crisp horizontal 2px-tall planks -> makes Planks, Fences, Gates, Stairs & Ladders razor-sharp 8x8!)
+    const plankStyles = [
+      ['oak_planks',    '#b58d59', '#c7a069', '#9e7747', '#6e502c'],
+      ['birch_planks',  '#d4c08d', '#e3d1a1', '#bfa977', '#8c7950'],
+      ['spruce_planks', '#785535', '#8c6642', '#634428', '#452e1a'],
+      ['acacia_planks', '#bd6435', '#d47a46', '#9e4e24', '#6b3315'],
+      ['jungle_planks', '#a87852', '#bf8c63', '#8c603e', '#5e3d24'],
+      ['cherry_planks', '#ebb6c4', '#f7ccd8', '#d69cac', '#a66d7e']
+    ];
+    for (const [tName, base, hi, mid, seam] of plankStyles) {
+      draw8(tName, (p8) => {
+        p8(0, 0, base, 8, 8);
+        for (let row = 0; row < 4; row++) {
+          const ry = row * 2;
+          p8(0, ry, hi, 8, 1);
+          p8(0, ry + 1, row & 1 ? mid : base, 8, 1);
+          // Crisp staggered plank seam & subtle wood highlight
+          const sx = (row * 3 + 2) & 7;
+          p8(sx, ry, seam, 1, 2);
+          p8((sx + 4) & 7, ry, mid, 1, 1);
+          p8(0, ry + 1, seam, 8, 1);
+          p8((sx + 1) & 7, ry + 1, mid, 3, 1);
+          p8((sx + 5) & 7, ry + 1, base, 2, 1);
+        }
+      });
+    }
+
+    // 2. All 6 Wood Doors (Clean 8x8 frame, symmetric 8x8 window cutouts, iron hinges & doorknob!)
+    const doorStyles8 = [
+      { key: 'oak',    base: '#b8945f', dark: '#8d6c3d', light: '#cfa972', trim: '#6e512a', knob: '#4a4e57', win: 'oak' },
+      { key: 'birch',  base: '#dfd2a8', dark: '#bdb084', light: '#efe5c2', trim: '#9c8f66', knob: '#3c4048', win: 'birch' },
+      { key: 'spruce', base: '#6f4e2d', dark: '#50361d', light: '#856039', trim: '#382411', knob: '#8a93a3', win: 'spruce' },
+      { key: 'acacia', base: '#ba6337', dark: '#944a24', light: '#cf7546', trim: '#6e3417', knob: '#3a3e46', win: 'acacia' },
+      { key: 'jungle', base: '#a87754', dark: '#82583a', light: '#be8c68', trim: '#5e3c24', knob: '#464a52', win: 'jungle' },
+      { key: 'cherry', base: '#e5b3bd', dark: '#c78c99', light: '#f4cdd5', trim: '#9e6270', knob: '#e6c24a', win: 'cherry' }
+    ];
+    for (const ds of doorStyles8) {
+      draw8(`${ds.key}_door_bottom`, (p8) => {
+        p8(0, 0, ds.base, 8, 8);
+        p8(0, 0, ds.dark, 8, 1);
+        p8(0, 7, ds.trim, 8, 1);
+        p8(0, 0, ds.trim, 1, 8);
+        p8(7, 0, ds.trim, 1, 8);
+        // Twin crisp 8x8 recessed panels
+        p8(2, 2, ds.dark, 2, 4);
+        p8(2, 2, ds.light, 1, 3);
+        p8(4, 2, ds.dark, 2, 4);
+        p8(5, 2, ds.light, 1, 3);
+        // Hinges & knob plate
+        p8(0, 2, '#4c525e', 1, 1);
+        p8(0, 5, '#4c525e', 1, 1);
+        p8(6, 0, ds.knob, 1, 1);
+      });
+      draw8(`${ds.key}_door_top`, (p8, clr8) => {
+        p8(0, 0, ds.base, 8, 8);
+        p8(0, 0, ds.trim, 8, 1);
+        p8(0, 7, ds.dark, 8, 1);
+        p8(0, 0, ds.trim, 1, 8);
+        p8(7, 0, ds.trim, 1, 8);
+        if (ds.win === 'oak') {
+          // Symmetric 4-pane see-through 8x8 window
+          p8(3, 1, ds.dark, 2, 6);
+          p8(1, 3, ds.dark, 6, 1);
+          clr8(1, 1, 2, 2);
+          clr8(5, 1, 2, 2);
+          clr8(1, 4, 2, 2);
+          clr8(5, 4, 2, 2);
+        } else if (ds.win === 'acacia') {
+          clr8(2, 2, 4, 1);
+          clr8(2, 4, 4, 1);
+          clr8(2, 6, 4, 1);
+        } else if (ds.win === 'jungle') {
+          clr8(2, 2, 2, 3);
+          clr8(5, 2, 1, 3);
+          p8(4, 1, ds.dark, 1, 5);
+        } else if (ds.win === 'cherry') {
+          clr8(2, 2, 4, 4);
+          p8(3, 2, ds.light, 1, 4);
+          p8(2, 3, ds.light, 4, 1);
+        } else if (ds.win === 'birch') {
+          p8(2, 2, ds.light, 4, 4);
+          p8(2, 3, ds.dark, 4, 1);
+          p8(2, 5, ds.dark, 4, 1);
+        } else {
+          p8(1, 2, '#4c525e', 6, 1);
+          p8(3, 1, ds.dark, 1, 6);
+          p8(5, 4, ds.knob, 1, 2);
+        }
+        p8(0, 2, '#4c525e', 1, 1);
+        p8(6, 6, ds.knob, 1, 1);
+      });
+    }
+
+    // 3. Crisp 8x8 Glass, Ladder, Torch, Furnace, Crafting Table, Chest, TNT, Bricks, Stone Bricks
+    draw8('glass', (p8) => {
+      p8(0, 0, '#cde8f5', 8, 1);
+      p8(0, 7, '#a8d3e8', 8, 1);
+      p8(0, 0, '#cde8f5', 1, 8);
+      p8(7, 0, '#a8d3e8', 1, 8);
+      p8(2, 2, '#ffffff', 1, 1);
+      p8(3, 1, '#e6f6ff', 1, 1);
+      p8(5, 5, '#e6f6ff', 1, 1);
+    });
+    draw8('ladder', (p8) => {
+      p8(1, 0, '#8f683c', 1, 8);
+      p8(6, 0, '#8f683c', 1, 8);
+      p8(0, 1, '#ba8f56', 8, 1);
+      p8(0, 4, '#ba8f56', 8, 1);
+      p8(0, 6, '#ba8f56', 8, 1);
+    });
+    draw8('torch', (p8) => {
+      p8(3, 3, '#855d34', 2, 5);
+      p8(3, 3, '#6b4825', 1, 5);
+      p8(3, 2, '#ff8c1a', 2, 2);
+      p8(3, 1, '#ffe66d', 2, 1);
+      p8(4, 2, '#fffde0', 1, 1);
+    });
+    draw8('furnace_front', (p8) => {
+      p8(0, 0, '#7c7e85', 8, 8);
+      p8(0, 0, '#5a5c62', 8, 1);
+      p8(0, 7, '#52545a', 8, 1);
+      p8(0, 3, '#52545a', 8, 1);
+      p8(2, 1, '#1e2024', 4, 2);
+      p8(2, 5, '#1e2024', 4, 2);
+      p8(2, 6, '#ff6a00', 4, 1);
+      p8(3, 5, '#ffcc33', 2, 1);
+    });
+    draw8('craft_top', (p8) => {
+      p8(0, 0, '#78512c', 8, 8);
+      p8(1, 1, '#c49860', 6, 6);
+      p8(3, 1, '#5e3d1f', 1, 6);
+      p8(5, 1, '#5e3d1f', 1, 6);
+      p8(1, 3, '#5e3d1f', 6, 1);
+      p8(1, 5, '#5e3d1f', 6, 1);
+    });
+    draw8('chest_front', (p8) => {
+      p8(0, 0, '#6e4722', 8, 8);
+      p8(1, 1, '#b8823c', 6, 6);
+      p8(0, 2, '#3d2610', 8, 1);
+      p8(3, 2, '#d8dde6', 2, 2);
+      p8(4, 3, '#98a0ad', 1, 1);
+    });
+    draw8('tnt_side', (p8) => {
+      p8(0, 0, '#c9382b', 8, 8);
+      for (let gx = 0; gx < 8; gx += 2) p8(gx, 0, '#a8291e', 1, 8);
+      p8(0, 3, '#f0f2f5', 8, 2);
+      p8(1, 3, '#1f2329', 1, 2);
+      p8(3, 3, '#1f2329', 2, 2);
+      p8(6, 3, '#1f2329', 1, 2);
+    });
+    draw8('bricks', (p8) => {
+      p8(0, 0, '#c4beb3', 8, 8);
+      for (let row = 0; row < 4; row++) {
+        const ry = row * 2;
+        const off = (row & 1) ? 2 : 0;
+        for (let bx = -2; bx < 8; bx += 4) {
+          const x0 = Math.max(0, bx + off);
+          const x1 = Math.min(8, bx + off + 3);
+          if (x1 > x0) p8(x0, ry, (bx + row) & 1 ? '#a3493a' : '#8f3d2f', x1 - x0, 1);
+        }
+      }
+    });
+    draw8('stone_bricks', (p8) => {
+      p8(0, 0, '#5a5d63', 8, 8);
+      p8(0, 0, '#858991', 3, 3); p8(4, 0, '#787c85', 4, 3);
+      p8(0, 4, '#7a7e87', 5, 3); p8(6, 4, '#8b8f99', 2, 3);
+      p8(1, 1, '#989ca6', 1, 1); p8(5, 1, '#8c9099', 1, 1);
+      p8(2, 5, '#8e929c', 2, 1);
+    });
+  }
+
+  // Lazy on-demand 16x16 (32x32) 2D icon caching — reads untouched 16x16 _iconCanvas so 2D UI/Hotbar icons NEVER change!
   getIcon(itemKey) {
+    if (this._iconAtlasTrackEntry && this._iconAtlasTrackEntry.hasOpaque) {
+      try {
+        const e = this._iconAtlasTrackEntry;
+        if (e.ctx.getImageData(e.probeX, e.probeY, 1, 1).data[3] < 128) {
+          e.ctx.putImageData(e.snapshot, 0, 0);
+          this.itemIcons = {};
+        }
+      } catch {}
+    }
     if (this.itemIcons[itemKey]) return this.itemIcons[itemKey];
     const def = ITEMS[itemKey];
     if (!def) return '';
@@ -1307,7 +1695,7 @@ export class TextureManager {
     if (def.isBlock && keyIsSolidCubeIcon(itemKey, def)) {
       const faceName = def.faces.side || def.faces.all || def.faces.top;
       const tile = this.getUV(faceName);
-      ctx.drawImage(this.canvas, tile.ox, tile.oy, TILE_SIZE, TILE_SIZE, 2, 2, 28, 28);
+      ctx.drawImage(this._iconCanvas || this.canvas, tile.ox, tile.oy, TILE_SIZE, TILE_SIZE, 2, 2, 28, 28);
       ctx.strokeStyle = 'rgba(0,0,0,0.48)';
       ctx.lineWidth = 2;
       ctx.strokeRect(2, 2, 28, 28);
@@ -2670,6 +3058,7 @@ export class TextureManager {
     tex.minFilter = THREE.NearestFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.generateMipmaps = false;
+    this._registerCanvasTex(tex, c, ctx, false);
     this.itemTextures[itemKey] = tex;
     return tex;
   }
@@ -2928,10 +3317,33 @@ export class TextureManager {
         }
       }
 
+      // Quantize mining crack overlay cleanly to crisp 8x8 low-poly blocks!
+      const cImg = ctx.getImageData(0, 0, 16, 16);
+      const cd = cImg.data;
+      for (let gy = 0; gy < 8; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          let maxA = 0, rB = 10, gB = 10, bB = 12;
+          for (let sy = 0; sy < 2; sy++) {
+            for (let sx = 0; sx < 2; sx++) {
+              const p = ((gy * 2 + sy) * 16 + (gx * 2 + sx)) * 4;
+              if (cd[p + 3] > maxA) { maxA = cd[p + 3]; rB = cd[p]; gB = cd[p + 1]; bB = cd[p + 2]; }
+            }
+          }
+          for (let sy = 0; sy < 2; sy++) {
+            for (let sx = 0; sx < 2; sx++) {
+              const p = ((gy * 2 + sy) * 16 + (gx * 2 + sx)) * 4;
+              cd[p] = rB; cd[p + 1] = gB; cd[p + 2] = bB; cd[p + 3] = maxA;
+            }
+          }
+        }
+      }
+      ctx.putImageData(cImg, 0, 0);
+
       const tex = new THREE.CanvasTexture(c);
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.NearestFilter;
       tex.generateMipmaps = false;
+      this._registerCanvasTex(tex, c, ctx, false);
       this.crackTextures.push(tex);
     }
   }
@@ -3003,16 +3415,142 @@ export class TextureManager {
       }
     }
 
+    // Quantize 3D mob coat cleanly to crisp 8x8 low-poly blocks!
+    const mImg = ctx.getImageData(0, 0, 16, 16);
+    const md = mImg.data;
+    for (let gy = 0; gy < 8; gy++) {
+      for (let gx = 0; gx < 8; gx++) {
+        const p0 = ((gy * 2) * 16 + (gx * 2)) * 4;
+        const r = md[p0], g = md[p0 + 1], b = md[p0 + 2], a = md[p0 + 3];
+        for (let sy = 0; sy < 2; sy++) {
+          for (let sx = 0; sx < 2; sx++) {
+            const p = ((gy * 2 + sy) * 16 + (gx * 2 + sx)) * 4;
+            md[p] = r; md[p + 1] = g; md[p + 2] = b; md[p + 3] = a;
+          }
+        }
+      }
+    }
+    ctx.putImageData(mImg, 0, 0);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = false;
+    this._registerCanvasTex(tex, c, ctx, false);
+    this.mobCoatCache[key] = tex;
+    return tex;
+  }
+
+  // Crisp Low-Poly 8x8 Pixel-Art Front Face Textures for Hostile Mobs (Zombie, Skeleton, Creeper, Spider)
+  makeHostileFaceTexture(kind) {
+    const key = `hostile_face_${kind}`;
+    if (this.mobCoatCache[key]) return this.mobCoatCache[key];
+
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    const draw8 = (rows, pal) => {
+      for (let y = 0; y < 8; y++) {
+        const row = rows[y];
+        for (let x = 0; x < 8; x++) {
+          ctx.fillStyle = pal[row[x]] || '#444444';
+          ctx.fillRect(x * 2, y * 2, 2, 2);
+        }
+      }
+    };
+
+    if (kind === 'zombie') {
+      draw8([
+        'HHHHHHHH',
+        'HDDDDDDH',
+        'DGGLGGGD',
+        'DGGGGGDD',
+        'DKEGGEKD',
+        'DGCNNNGD',
+        'DDMMMMDD',
+        'DGGDDGGD'
+      ], {
+        H: '#274222',
+        D: '#3f6e38',
+        G: '#58914e',
+        L: '#72ad66',
+        K: '#141d12',
+        E: '#1d2b1a',
+        C: '#497a41',
+        N: '#3b6634',
+        M: '#2d4f28'
+      });
+    } else if (kind === 'skeleton') {
+      draw8([
+        'LLLLLLLL',
+        'LWWWWWWL',
+        'LWLLLLWL',
+        'LWWWWWLL',
+        'LKELKEWL',
+        'LWLNNLWL',
+        'LKMMMMKL',
+        'LLLLLLLL'
+      ], {
+        W: '#e8ebe6',
+        L: '#cfd4ce',
+        K: '#191b1f',
+        E: '#262930',
+        N: '#454a52',
+        M: '#343840'
+      });
+    } else if (kind === 'creeper') {
+      draw8([
+        'LGGDLGGL',
+        'GGLLGDGG',
+        'GKKGGKKG',
+        'GKKGGKKG',
+        'DGGKKGGL',
+        'GGKKKKGG',
+        'GGKKKKDG',
+        'LGKGGKGL'
+      ], {
+        L: '#78cf6d',
+        G: '#4ea84b',
+        D: '#347832',
+        K: '#101610'
+      });
+    } else {
+      // Spider: crisp 8x8 dark chitin face with flat pixel crimson eyes & dark fangs!
+      draw8([
+        'DDDMMDDD',
+        'DMMLLMMD',
+        'DMDDDDMD',
+        'DRRMMRRL',
+        'DMRDDMRD',
+        'DDMMMMDD',
+        'DKMKKMKD',
+        'DKDDDDKD'
+      ], {
+        D: '#1d1a24',
+        M: '#2d2838',
+        L: '#3f384d',
+        R: '#c92434',
+        K: '#100d14'
+      });
+    }
+
     const tex = new THREE.CanvasTexture(c);
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.generateMipmaps = false;
+    this._registerCanvasTex(tex, c, ctx, false);
     this.mobCoatCache[key] = tex;
     return tex;
   }
 
-  // Ultra-Detailed 16x16 Pixel-Art Villager Face, Nose, Embroidered Robe & Hat Texture Suite!
+  // Ultra-Detailed Low-Poly 8x8 Pixel-Art Villager Face, Nose, Embroidered Robe & Hat Texture Suite!
   getVillagerTextures(profName = 'Farmer') {
     if (this.villagerTexCache[profName]) return this.villagerTexCache[profName];
 
@@ -3026,11 +3564,39 @@ export class TextureManager {
         ctx.fillStyle = col;
         ctx.fillRect(x, y, w, h);
       });
+      // Crisp 8x8 low-poly quantization (preserves high-contrast eyes, unibrow & embroidery!)
+      const vImg = ctx.getImageData(0, 0, 16, 16);
+      const vd = vImg.data;
+      for (let gy = 0; gy < 8; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          const p0 = ((gy * 2) * 16 + (gx * 2)) * 4;
+          const p1 = ((gy * 2) * 16 + (gx * 2 + 1)) * 4;
+          const p2 = ((gy * 2 + 1) * 16 + (gx * 2)) * 4;
+          const p3 = ((gy * 2 + 1) * 16 + (gx * 2 + 1)) * 4;
+          // Prefer strongest-contrast pixel in each 2x2 cell so eyes/brows/trim remain crystal clear at 8x8!
+          const pts = [p0, p1, p2, p3];
+          let pick = p0, bestC = -1;
+          for (let k = 0; k < 4; k++) {
+            const q = pts[k];
+            const sat = Math.max(vd[q], vd[q + 1], vd[q + 2]) - Math.min(vd[q], vd[q + 1], vd[q + 2]);
+            const lum = (vd[q] + vd[q + 1] + vd[q + 2]) / 3;
+            const sc = sat + Math.abs(lum - 165) * 0.7;
+            if (sc > bestC) { bestC = sc; pick = q; }
+          }
+          const r = vd[pick], g = vd[pick + 1], b = vd[pick + 2], a = vd[pick + 3];
+          for (let k = 0; k < 4; k++) {
+            const q = pts[k];
+            vd[q] = r; vd[q + 1] = g; vd[q + 2] = b; vd[q + 3] = a;
+          }
+        }
+      }
+      ctx.putImageData(vImg, 0, 0);
       const tex = new THREE.CanvasTexture(c);
       tex.magFilter = THREE.NearestFilter;
       tex.minFilter = THREE.NearestFilter;
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
+      this._registerCanvasTex(tex, c, ctx, false);
       return tex;
     };
 
@@ -3174,243 +3740,177 @@ export class TextureManager {
 
   // Unified Coherent 16x16 Pixel-Art HUD Icons (Hearts, Food, Water Bubbles, Armor — exact same 16x16 density as all UI!)
   buildHudIcons() {
-    const render16 = (rows, palette) => {
+    // Chunky Low-Poly 9x9 Pixel-Art HUD Sprite Renderer (crisp 36x36 pixelated blocks, bold dark outlines!)
+    const renderPx = (rows, palette) => {
+      const h = rows.length;
+      const w = rows[0].length;
+      const scale = 4;
       const c = document.createElement('canvas');
-      c.width = 32;
-      c.height = 32;
+      c.width = w * scale;
+      c.height = h * scale;
       const ctx = c.getContext('2d');
       ctx.imageSmoothingEnabled = false;
-      for (let y = 0; y < 16; y++) {
+      for (let y = 0; y < h; y++) {
         const row = rows[y];
-        for (let x = 0; x < 16; x++) {
+        for (let x = 0; x < w; x++) {
           const col = palette[row[x]];
           if (col) {
             ctx.fillStyle = col;
-            ctx.fillRect(x * 2, y * 2, 2, 2);
+            ctx.fillRect(x * scale, y * scale, scale, scale);
           }
         }
       }
       return c.toDataURL();
     };
 
-    // 16x16 Crisp Minecraft Pixel Hearts (full / half / empty)
+    // Chunky 9x9 Low-Poly Pixel Hearts (full / half / empty)
     const heartFull = [
-      '................',
-      '..OOOO....OOOO..',
-      '.ORRRRO..ORRRRO.',
-      'ORWWRRROORRRRRRO',
-      'ORWWRRRRRRRRRRRO',
-      'ORRRRRRRRRRRRRRO',
-      'ORRRRRRRRRRRRRDO',
-      'ORRRRRRRRRRRRDO.',
-      '.ORRRRRRRRRRDO..',
-      '..ORRRRRRRRDO...',
-      '...ORRRRRRDO....',
-      '....ORRRRDO.....',
-      '.....ORRDO......',
-      '......ODO.......',
-      '.......O........',
-      '................'
+      '.OO...OO.',
+      'ORRO.ORRO',
+      'OWRROORRO',
+      'ORRRRRRDO',
+      'ORRRRRRDO',
+      '.ORRRRDO.',
+      '..ORRDO..',
+      '...ODO...',
+      '....O....'
     ];
     const heartHalf = [
-      '................',
-      '..OOOO....OOOO..',
-      '.ORRRRO..OBBBBO.',
-      'ORWWRRROOBBBBBBO',
-      'ORWWRRRRBBBBBBBO',
-      'ORRRRRRRBBBBBBBO',
-      'ORRRRRRRBBBBBBBO',
-      'ORRRRRRRBBBBBBO.',
-      '.ORRRRRRBBBBBO..',
-      '..ORRRRRBBBBO...',
-      '...ORRRRBBBO....',
-      '....ORRRBBBO....',
-      '.....ORRBBO.....',
-      '......OBO.......',
-      '.......O........',
-      '................'
-    ];
+      '.OO...OO.',
+      'ORRO.OBBO',
+      'OWRROOBBO',
+      'ORRRRBBBO',
+      'ORRRRBBBO',
+      '.ORRRBB0.',
+      '..ORBB0..',
+      '...OB0...',
+      '....O....'
+    ].map((r) => r.replaceAll('0', 'O'));
     const heartEmpty = [
-      '................',
-      '..OOOO....OOOO..',
-      '.OBBBBO..OBBBBO.',
-      'OBBBBBBOOBBBBBBO',
-      'OBBBBBBBBBBBBBBO',
-      'OBBBBBBBBBBBBBBO',
-      'OBBBBBBBBBBBBBBO',
-      'OBBBBBBBBBBBBBO.',
-      '.OBBBBBBBBBBBBO.',
-      '..OBBBBBBBBBBO..',
-      '...OBBBBBBBBO...',
-      '....OBBBBBBO....',
-      '.....OBBBBO.....',
-      '......OBBO......',
-      '.......OO.......',
-      '................'
+      '.OO...OO.',
+      'OBBO.OBBO',
+      'OBBBOOBBO',
+      'OBBBBBBBO',
+      'OBBBBBBBO',
+      '.OBBBBBO.',
+      '..OBBBO..',
+      '...OBO...',
+      '....O....'
     ];
     const heartPal = {
-      O: '#140c0c',
-      R: '#e32626',
-      D: '#9c1111',
-      W: '#ffc7c7',
-      B: '#2b1b1b'
+      O: '#120a0c',
+      R: '#e82c2c',
+      D: '#9c1218',
+      W: '#ffd4d4',
+      B: '#2b1b1e'
     };
-    this.hudIcons.heart_full = render16(heartFull, heartPal);
-    this.hudIcons.heart_half = render16(heartHalf, heartPal);
-    this.hudIcons.heart_empty = render16(heartEmpty, heartPal);
+    this.hudIcons.heart_full = renderPx(heartFull, heartPal);
+    this.hudIcons.heart_half = renderPx(heartHalf, heartPal);
+    this.hudIcons.heart_empty = renderPx(heartEmpty, heartPal);
 
-    // 16x16 Crisp Pixel Roasted Meat Drumstick (Food / Hunger)
+    // Chunky 9x9 Low-Poly Pixel Roasted Drumstick (Food / Hunger Bar!)
     const foodFull = [
-      '................',
-      '.......OOOOOO...',
-      '.....OOLLLLLLO..',
-      '....OLLMMMMMMLO.',
-      '...OLMMMMMMMMDDO',
-      '...OMMMMMMMMDDO.',
-      '...OMMMMMMMMDDO.',
-      '...OMMMMMMMDDDO.',
-      '....OMMMDDDDDO..',
-      '...OOBBDDDDDO...',
-      '..OWWBOOODOO....',
-      '.OWWWBO.........',
-      '.OWWBO..........',
-      '..OOO...........',
-      '................',
-      '................'
-    ];
+      '....OOOO.',
+      '...OLLLMO',
+      '..OLMMMDO',
+      '..OMMMMDO',
+      '..OMMMDDO',
+      '..OODDD0.',
+      '.OWBOOO..',
+      'OWWO.....',
+      '.OO......'
+    ].map((r) => r.replaceAll('0', 'O'));
     const foodHalf = [
-      '................',
-      '.......OOOOOO...',
-      '.....OOBBBBBBO..',
-      '....OBBBBBBBBBO.',
-      '...OBBBBBBBBBBO.',
-      '...OBBBBBMMMDD0.',
-      '...OBBBBMMMMDDO.',
-      '...OBBBBMMMDDDO.',
-      '....OBBBDDDDDO..',
-      '...OOBBDDDDDO...',
-      '..OWWBOOODOO....',
-      '.OWWWBO.........',
-      '.OWWBO..........',
-      '..OOO...........',
-      '................',
-      '................'
-    ].map((r) => r.replace('0', 'O'));
+      '....OOOO.',
+      '...OBBBBO',
+      '..OBBBBBO',
+      '..OBBMMDO',
+      '..OBBMDDO',
+      '..OODDD0.',
+      '.OWBOOO..',
+      'OWWO.....',
+      '.OO......'
+    ].map((r) => r.replaceAll('0', 'O'));
     const foodEmpty = [
-      '................',
-      '.......OOOOOO...',
-      '.....OOBBBBBBO..',
-      '....OBBBBBBBBBO.',
-      '...OBBBBBBBBBBBO',
-      '...OBBBBBBBBBBO.',
-      '...OBBBBBBBBBBO.',
-      '...OBBBBBBBBBBO.',
-      '....OBBBBBBBBO..',
-      '...OOBBBBBBBBO..',
-      '..OBBBOOOOOOO...',
-      '.OBBBBO.........',
-      '.OBBBO..........',
-      '..OOO...........',
-      '................',
-      '................'
-    ];
+      '....OOOO.',
+      '...OBBBBO',
+      '..OBBBBBO',
+      '..OBBBBBO',
+      '..OBBBBBO',
+      '..OOBBB0.',
+      '.OBBOOO..',
+      'OBBO.....',
+      '.OO......'
+    ].map((r) => r.replaceAll('0', 'O'));
     const foodPal = {
-      O: '#1f1209',
-      L: '#f0ac59',
-      M: '#c46f2b',
-      D: '#7d3c11',
-      B: '#d9d0be',
+      O: '#1a1008',
+      L: '#f7b963',
+      M: '#c96f28',
+      D: '#7d390f',
+      B: '#d9ceb8',
       W: '#ffffff'
     };
-    const foodEmptyPal = { O: '#1f1209', B: '#2b2019' };
-    this.hudIcons.food_full = render16(foodFull, foodPal);
-    this.hudIcons.food_half = render16(foodHalf, { ...foodPal, B: '#2b2019' });
-    this.hudIcons.food_empty = render16(foodEmpty, foodEmptyPal);
+    const foodEmptyPal = { O: '#1a1008', B: '#2e221a' };
+    this.hudIcons.food_full = renderPx(foodFull, foodPal);
+    this.hudIcons.food_half = renderPx(foodHalf, { ...foodPal, B: '#2e221a' });
+    this.hudIcons.food_empty = renderPx(foodEmpty, foodEmptyPal);
 
-    // 16x16 Glossy Pixel Water / Air Bubble
+    // Chunky 9x9 Low-Poly Pixel Air Bubble
     const bubbleFull = [
-      '................',
-      '.....OOOOOO.....',
-      '...OOBLLLLBOO...',
-      '..OBLWWWWWLLBO..',
-      '.OBLWWLLLLBBBBO.',
-      '.OBLWLLBBBBBBBO.',
-      'OBLLBBBBBBBBBBDO',
-      'OBLBBBBBBBBBBBDO',
-      'OBBBBBBBBBBBBBDO',
-      'OBBBBBBBBBBBBDD0',
-      '.OBBBBBBBBBBDD0.',
-      '.OBBBBBBBBBDD0..',
-      '..OBBBBBBBDD0...',
-      '...OODDDDD0O....',
-      '.....OOOOOO.....',
-      '................'
+      '..OOOOO..',
+      '.OBLLLBO.',
+      'OBWWLLBDO',
+      'OBWLBBBDO',
+      'OBBBBBBDO',
+      'OBBBBBDD0',
+      'OBBBBDDD0',
+      '.OODDDDO.',
+      '..OOOOO..'
     ].map((r) => r.replaceAll('0', 'O'));
     const bubblePop = [
-      '................',
-      '..O..........O..',
-      '...O........O...',
-      '.......LL.......',
-      '....O.L..L.O....',
-      '...L........L...',
-      '..O..........O..',
-      '.......WW.......',
-      '..O..........O..',
-      '...L........L...',
-      '....O.L..L.O....',
-      '.......LL.......',
-      '...O........O...',
-      '..O..........O..',
-      '................',
-      '................'
+      '.O.....O.',
+      '..L...L..',
+      '....O....',
+      '.L..W..L.',
+      '..O...O..',
+      '....L....',
+      '.O.....O.',
+      '.........',
+      '.........'
     ];
     const bubblePal = {
-      O: '#0b355c',
+      O: '#0b3257',
       W: '#ffffff',
       L: '#bae6fd',
       B: '#38bdf8',
       D: '#1572b6'
     };
-    this.hudIcons.bubble_full = render16(bubbleFull, bubblePal);
-    this.hudIcons.bubble_pop = render16(bubblePop, bubblePal);
+    this.hudIcons.bubble_full = renderPx(bubbleFull, bubblePal);
+    this.hudIcons.bubble_pop = renderPx(bubblePop, bubblePal);
 
-    // 16x16 Pixel Iron Armor Shield / Chestplate
+    // Chunky 9x9 Low-Poly Pixel Iron Armor Shield
     const armorFull = [
-      '................',
-      '..OOOO....OOOO..',
-      '.OSSSSO..OSSSSO.',
-      'OSSWWSSOOSSWWSSO',
-      'OSSWWWWWWWWWWSSO',
-      'OSSWWSSSSSSWWSSO',
-      '.OSSSSSSSSSSSSO.',
-      '.OSSSDDDDDDSSSO.',
-      '.OSSSDDDDDDSSSO.',
-      '..OSSDDDDDDSSO..',
-      '..OSSDDDDDDSSO..',
-      '...OSSDDDDSSO...',
-      '....OSDDDDDO....',
-      '.....ODDDDO.....',
-      '......OOOO......',
-      '................'
-    ];
+      '.OO...OO.',
+      'OSSO.OSSO',
+      'OSWWWWSSO',
+      'OSWWSSSSO',
+      'OSSDDDDDO',
+      '.OSDDDDO.',
+      '.OSDDDDO.',
+      '..ODDD0..',
+      '...OOO...'
+    ].map((r) => r.replaceAll('0', 'O'));
     const armorHalf = [
-      '................',
-      '..OOOO....OOOO..',
-      '.OSSSSO..OBBBBO.',
-      'OSSWWSSOOBBBBBBO',
-      'OSSWWWWWWBBBBBBO',
-      'OSSWWSSSSBBBBBBO',
-      '.OSSSSSSSBBBBBO.',
-      '.OSSSDDDDBBBBBO.',
-      '.OSSSDDDDBBBBBO.',
-      '..OSSDDDDBBBBO..',
-      '..OSSDDDDBBBBO..',
-      '...OSSDDDBBBO...',
-      '....OSDDDBBO....',
-      '.....ODDDBO.....',
-      '......OOOO......',
-      '................'
-    ];
+      '.OO...OO.',
+      'OSSO.OBBO',
+      'OSWWBBBBO',
+      'OSWWBBBBO',
+      'OSSDBBBBO',
+      '.OSDBBBO.',
+      '.OSDBBBO.',
+      '..ODBB0..',
+      '...OOO...'
+    ].map((r) => r.replaceAll('0', 'O'));
     const armorPal = {
       O: '#14171f',
       W: '#ffffff',
@@ -3418,8 +3918,8 @@ export class TextureManager {
       D: '#7d8899',
       B: '#262b36'
     };
-    this.hudIcons.armor_full = render16(armorFull, armorPal);
-    this.hudIcons.armor_half = render16(armorHalf, armorPal);
+    this.hudIcons.armor_full = renderPx(armorFull, armorPal);
+    this.hudIcons.armor_half = renderPx(armorHalf, armorPal);
   }
 
   getUiIcon(name) {
@@ -3442,31 +3942,48 @@ export class TextureManager {
       return c.toDataURL();
     };
 
-    // 1. PLACE — Isometric pixel grass/dirt block with bright green placement highlight!
+    // 1. PLACE — Upgraded crisp 16x16 isometric pixel Grass Block with bright placement glint!
     this.uiIcons.place = make((p) => {
-      // Outline
-      p(4, 2, '#141812', 8, 1);
-      p(2, 3, '#141812', 12, 2);
-      p(1, 5, '#141812', 14, 7);
-      p(3, 12, '#141812', 10, 2);
-      p(6, 14, '#141812', 4, 1);
-      // Top bright grass diamond
-      p(5, 3, '#72c944', 6, 1);
-      p(3, 4, '#63b538', 10, 2);
-      p(5, 6, '#529e2b', 6, 1);
-      p(6, 4, '#a2f06c', 3, 1);
-      // Left shaded dirt/grass face
-      p(2, 6, '#488725', 6, 2);
-      p(2, 8, '#8a5d36', 6, 4);
-      p(4, 12, '#734b29', 4, 1);
-      p(3, 9, '#694425', 2, 1);
-      // Right darker dirt/grass face
-      p(8, 6, '#396e1d', 6, 2);
-      p(8, 8, '#6b4526', 6, 4);
-      p(8, 12, '#57361d', 4, 1);
-      p(10, 10, '#4d2e17', 2, 1);
-      // Center seam highlight
-      p(7, 7, '#a8794c', 1, 6);
+      // Crisp dark isometric cube outline
+      p(6, 1, '#0d140c', 4, 1);
+      p(4, 2, '#0d140c', 8, 1);
+      p(2, 3, '#0d140c', 12, 2);
+      p(1, 5, '#0d140c', 14, 7);
+      p(3, 12, '#0d140c', 10, 2);
+      p(5, 14, '#0d140c', 6, 1);
+      p(7, 15, '#0d140c', 2, 1);
+      // Top sunlit grass diamond (3-tone pixel shading)
+      p(6, 2, '#8ef054', 4, 1);
+      p(4, 3, '#72db3b', 8, 1);
+      p(3, 4, '#5ec42b', 10, 1);
+      p(4, 5, '#4da820', 8, 1);
+      p(6, 6, '#3f8f18', 4, 1);
+      // Specular pixel sparkle on top grass
+      p(6, 3, '#c8ff8c', 2, 1);
+      p(8, 4, '#9df567', 2, 1);
+      // Left lit side: overhanging grass lip + rich pixel dirt
+      p(2, 5, '#4aa322', 2, 2);
+      p(4, 6, '#4aa322', 2, 2);
+      p(6, 7, '#3d8a1a', 2, 2);
+      p(2, 7, '#9e6b3d', 2, 4);
+      p(4, 8, '#8c5c32', 2, 5);
+      p(6, 9, '#7a4e28', 2, 5);
+      p(3, 9, '#b57f4e', 1, 2);
+      p(5, 11, '#6b4220', 1, 1);
+      // Right shaded side: darker grass lip + deep dirt
+      p(12, 5, '#357816', 2, 2);
+      p(10, 6, '#357816', 2, 2);
+      p(8, 7, '#2b6311', 2, 2);
+      p(12, 7, '#734824', 2, 4);
+      p(10, 8, '#633d1d', 2, 5);
+      p(8, 9, '#523116', 2, 5);
+      p(11, 10, '#452710', 1, 2);
+      // Crisp bright center ridge highlight
+      p(7, 7, '#c9935f', 1, 7);
+      // Small bright golden '+' placement spark in top-right corner
+      p(13, 1, '#fff394', 1, 3);
+      p(12, 2, '#ffd54f', 3, 1);
+      p(13, 2, '#ffffff', 1, 1);
     });
 
     // 2. USE — Glowing interact hand / golden-teal activation spark (Villagers, Crafting Table, Furnace, Chest, Bed)
@@ -3513,22 +4030,38 @@ export class TextureManager {
       p(13, 10, '#ffb74d', 1, 1);
     });
 
-    // 3. MINE — Crisp pixel iron/diamond pickaxe!
+    // 3. MINE — Upgraded classic Minecraft Diamond/Steel Pixel Pickaxe with rock-chip sparks!
     this.uiIcons.mine = make((p) => {
-      // Handle (diagonal)
+      // Bold diagonal oak handle with dark outline
       for (let i = 0; i < 9; i++) {
-        p(2 + i, 13 - i, '#2b1b0e', 2, 2);
-        p(2 + i, 13 - i, i % 2 === 0 ? '#9c6b36' : '#7d5225', 1, 1);
+        p(1 + i, 13 - i, '#1c1008', 3, 2);
       }
-      // Pickaxe steel/cyan head with dark outline
-      p(4, 1, '#162026', 8, 3);
-      p(10, 2, '#162026', 4, 4);
-      p(12, 5, '#162026', 3, 6);
-      p(5, 2, '#dce6f0', 6, 1);
-      p(6, 3, '#9fb0c2', 5, 1);
-      p(11, 3, '#ffffff', 2, 2);
-      p(13, 5, '#b8c8d8', 1, 5);
-      p(12, 4, '#5ce6ed', 1, 2);
+      for (let i = 0; i < 8; i++) {
+        p(2 + i, 13 - i, i % 2 === 0 ? '#b57b3c' : '#8a5824', 1, 1);
+        if (i < 7) p(3 + i, 13 - i, '#694017', 1, 1);
+      }
+      p(2, 14, '#1c1008', 2, 1);
+      // Iconic curved pickaxe head dark silhouette
+      p(4, 1, '#0d1a21', 7, 3);
+      p(9, 2, '#0d1a21', 5, 4);
+      p(11, 4, '#0d1a21', 4, 6);
+      p(12, 9, '#0d1a21', 3, 3);
+      // Gleaming cyan-diamond & bright steel blade fill
+      p(5, 2, '#b8faff', 5, 1);
+      p(6, 3, '#4ae3ed', 5, 1);
+      p(10, 3, '#ffffff', 2, 2);
+      p(11, 4, '#4ae3ed', 2, 2);
+      p(12, 5, '#80f4fc', 1, 4);
+      p(13, 6, '#27b8c9', 1, 5);
+      p(12, 9, '#1b8ea1', 1, 2);
+      // Socket collar binding
+      p(9, 5, '#5c3c1c', 2, 2);
+      p(10, 5, '#c79354', 1, 1);
+      // Crisp flying stone chip sparks!
+      p(2, 5, '#e2e8f0', 2, 2);
+      p(2, 5, '#ffffff', 1, 1);
+      p(4, 7, '#94a3b8', 1, 1);
+      p(1, 8, '#cbd5e1', 1, 1);
     });
 
     // 4. DAMAGE — Gleaming crimson-edged pixel battle sword (when aiming at animals/mobs!)
@@ -3556,27 +4089,50 @@ export class TextureManager {
       p(11, 11, '#ff4d4d', 2, 1);
     });
 
-    // 5. JUMP — Crisp upward pixel boot/arrow
+    // 5. JUMP — Upgraded crisp 16x16 pixel upward launch arrow + air-burst boot/ripple!
     this.uiIcons.jump = make((p) => {
-      p(7, 2, '#0d1a26', 2, 12);
-      p(5, 4, '#0d1a26', 6, 3);
-      p(3, 6, '#0d1a26', 10, 3);
-      p(7, 3, '#e8f6ff', 2, 10);
-      p(6, 4, '#7dd3fc', 4, 2);
-      p(4, 6, '#38bdf8', 8, 2);
-      p(7, 4, '#ffffff', 2, 3);
-      p(5, 13, '#38bdf8', 6, 1);
+      // Bold dark outline for chunky upward jump chevron + pedestal
+      p(7, 1, '#091826', 2, 2);
+      p(5, 2, '#091826', 6, 2);
+      p(3, 4, '#091826', 10, 3);
+      p(2, 6, '#091826', 12, 3);
+      p(5, 8, '#091826', 6, 5);
+      // Bright sky-white-cyan pixel fill
+      p(7, 2, '#ffffff', 2, 2);
+      p(5, 4, '#e0f7ff', 6, 2);
+      p(3, 6, '#7dd3fc', 10, 2);
+      p(4, 6, '#ffffff', 8, 1);
+      p(6, 8, '#38bdf8', 4, 4);
+      p(7, 8, '#bae6fd', 2, 3);
+      // Crisp spring/air-burst wave at the bottom!
+      p(2, 13, '#091826', 12, 3);
+      p(3, 14, '#7dd3fc', 10, 1);
+      p(5, 14, '#ffffff', 6, 1);
     });
 
-    // 6. SNEAK — Crisp downward pixel arrow
+    // 6. SNEAK — Upgraded crisp 16x16 crouching stealth pixel character silhouette!
     this.uiIcons.sneak = make((p) => {
-      p(7, 2, '#14181f', 2, 11);
-      p(3, 7, '#14181f', 10, 3);
-      p(5, 10, '#14181f', 6, 3);
-      p(7, 3, '#cbd5e1', 2, 9);
-      p(4, 8, '#94a3b8', 8, 2);
-      p(6, 10, '#e2e8f0', 4, 2);
-      p(7, 12, '#ffffff', 2, 1);
+      // Pixel crouching Steve-style stealth figure (leaning forward with bent knees!)
+      // Head (shifted slightly forward)
+      p(6, 1, '#10141c', 6, 5);
+      p(7, 2, '#f1f5f9', 4, 3);
+      p(7, 2, '#ffffff', 4, 1);
+      p(9, 3, '#38bdf8', 1, 1);
+      // Crouched angled torso
+      p(4, 6, '#10141c', 7, 5);
+      p(5, 7, '#cbd5e1', 5, 3);
+      p(5, 7, '#ffffff', 4, 1);
+      p(8, 8, '#94a3b8', 2, 2);
+      // Bent knees & stealth boots
+      p(3, 10, '#10141c', 5, 5);
+      p(8, 10, '#10141c', 5, 5);
+      p(4, 11, '#94a3b8', 3, 2);
+      p(9, 11, '#cbd5e1', 3, 2);
+      p(4, 13, '#64748b', 3, 1);
+      p(9, 13, '#64748b', 3, 1);
+      // Subtle downward stealth indicator pixels on left
+      p(1, 5, '#7dd3fc', 2, 1);
+      p(1, 7, '#38bdf8', 2, 1);
     });
 
     // 7. SPRINT — Golden pixel lightning bolt
@@ -3894,6 +4450,7 @@ export class TextureManager {
       tex.minFilter = THREE.NearestFilter;
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
+      this._registerCanvasTex(tex, c, ctx, false);
       return tex;
     };
 
@@ -4043,6 +4600,7 @@ export class TextureManager {
       tex.minFilter = THREE.NearestFilter;
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
+      this._registerCanvasTex(tex, c, ctx, false);
       return tex;
     };
 
@@ -4285,6 +4843,7 @@ export class TextureManager {
       tex.minFilter = THREE.NearestFilter;
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.generateMipmaps = false;
+      this._registerCanvasTex(tex, c, ctx, false);
       return tex;
     };
 

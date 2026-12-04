@@ -15,7 +15,7 @@ import { ControlManager } from './controls.js';
 import { UIManager } from './ui.js';
 import { MultiplayerManager, formatRoomCode } from './multiplayer.js';
 import { TitlePanorama } from './panorama.js';
-import { loadSettings, saveSettings, listWorlds, loadWorld, saveWorld, deleteWorld, DEFAULT_KEYBINDS, isTouchDevice } from './storage.js';
+import { loadSettings, saveSettings, listWorlds, loadWorld, saveWorld, deleteWorld, DEFAULT_KEYBINDS, isTouchDevice, getSavedPlayerUid, loadGuestWorldState } from './storage.js';
 
 class BlockCraftGame {
   constructor() {
@@ -120,47 +120,80 @@ class BlockCraftGame {
     this._resumeResizeTimers = [];
     const recoverDisplayAndTextures = (fullReset = false) => {
       this.lastTime = performance.now();
-      if (this._glContextLost) return;
-      if (this.textures && this.textures.markAllTexturesNeedsUpdate) {
-        this.textures.markAllTexturesNeedsUpdate();
+      const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
+      if (this._glContextLost || (gl && gl.isContextLost && gl.isContextLost())) return;
+
+      // 1. Inspect every tracked offscreen CanvasTexture & restore CPU pixel snapshots if iOS/iPadOS evicted them!
+      let restoredAny = false;
+      let atlasRestored = false;
+      if (this.textures && this.textures.verifyAndRestoreTextures) {
+        const res = this.textures.verifyAndRestoreTextures(fullReset);
+        restoredAny = res.restoredCount > 0;
+        atlasRestored = res.atlasRestored;
       }
-      if (this.postfx && this.postfx.resetTargets) {
+
+      // 2. Only tear down & rebuild HDR PostFX render targets on real context restore or if an FBO is actually unhealthy!
+      if (this.postfx && (fullReset || !this.postfx.isHealthy || !this.postfx.isHealthy())) {
         this.postfx.resetTargets();
       }
-      if (this.world && this.world.onContextRestored) {
-        this.world.onContextRestored();
+
+      // 3. Re-sync world shaders, player/remote skin & nametag textures, shadows, and open Inventory preview!
+      if (fullReset || restoredAny) {
+        if (this.world && this.world.onContextRestored) {
+          this.world.onContextRestored();
+        }
+        if (this.player) {
+          if (this.player.nametag?.tex) this.player.nametag.tex.needsUpdate = true;
+          if (this.player.playerModel?.skinMeshes) {
+            for (const mesh of Object.values(this.player.playerModel.skinMeshes)) {
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const m of mats) {
+                if (m?.map) m.map.needsUpdate = true;
+                if (m) m.needsUpdate = true;
+              }
+            }
+          }
+        }
+        if (this.multiplayer && this.multiplayer.remotePlayers) {
+          for (const rp of this.multiplayer.remotePlayers.values()) {
+            if (rp.nametag?.tex) rp.nametag.tex.needsUpdate = true;
+          }
+        }
+        if (this.renderer && this.renderer.shadowMap) {
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+        if (this.titlePanorama && this.titlePanorama.tex) {
+          this.titlePanorama.tex.needsUpdate = true;
+        }
       }
-      if (this.renderer && this.renderer.shadowMap) {
-        this.renderer.shadowMap.needsUpdate = true;
-      }
-      if (fullReset && this.titlePanorama && this.titlePanorama.tex) {
-        this.titlePanorama.tex.needsUpdate = true;
+      if (this.ui && this.ui.onResumeFromBackground) {
+        this.ui.onResumeFromBackground(fullReset || atlasRestored);
       }
       this.onResize();
     };
-    const scheduleResumeResize = () => {
-      recoverDisplayAndTextures(false);
+    const scheduleResumeResize = (fullReset = false) => {
+      recoverDisplayAndTextures(fullReset);
       for (const tid of this._resumeResizeTimers) clearTimeout(tid);
       this._resumeResizeTimers = [
-        setTimeout(() => this.onResize(), 120),
-        setTimeout(() => recoverDisplayAndTextures(false), 320),
-        setTimeout(() => this.onResize(), 650)
+        setTimeout(() => this.onResize(), 150),
+        setTimeout(() => recoverDisplayAndTextures(false), 380)
       ];
     };
-    // Prevent black/glitching textures on iPad PWA bookmark switch or WebGL context eviction!
+    // Prevent black/glitching screens & disappearing skins/textures on iPad PWA app-switch or WebGL context eviction!
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       this._glContextLost = true;
+      if (this.postfx && this.postfx.disposeTargets) this.postfx.disposeTargets();
     }, false);
     this.renderer.domElement.addEventListener('webglcontextrestored', () => {
       this._glContextLost = false;
       recoverDisplayAndTextures(true);
-      scheduleResumeResize();
+      scheduleResumeResize(true);
     }, false);
     window.addEventListener('resize', () => this.onResize());
-    window.addEventListener('orientationchange', scheduleResumeResize);
-    window.addEventListener('pageshow', scheduleResumeResize);
-    window.addEventListener('focus', scheduleResumeResize);
+    window.addEventListener('orientationchange', () => scheduleResumeResize(false));
+    window.addEventListener('pageshow', (e) => scheduleResumeResize(Boolean(e && e.persisted)));
+    window.addEventListener('focus', () => this.onResize());
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => this.onResize());
     }
@@ -174,9 +207,12 @@ class BlockCraftGame {
       if (document.visibilityState === 'hidden') {
         saveSettings(this.settings);
         if (this.running) this.saveCurrentWorld(false);
+        if (this.multiplayer && this.multiplayer.role === 'guest') {
+          this.multiplayer.saveAndSyncGuestState(true);
+        }
       } else if (document.visibilityState === 'visible') {
         this.lastTime = performance.now();
-        scheduleResumeResize();
+        scheduleResumeResize(false);
       }
     });
     this.onResize();
@@ -250,7 +286,7 @@ class BlockCraftGame {
       this.renderer.domElement.style.height = `${h}px`;
     }
     if (this.postfx) {
-      const db = new THREE.Vector2();
+      const db = this._dbSize || (this._dbSize = new THREE.Vector2());
       this.renderer.getDrawingBufferSize(db);
       if (db.x > 0 && db.y > 0) this.postfx.resize(db.x, db.y);
     }
@@ -263,6 +299,11 @@ class BlockCraftGame {
     this.controls.setKeybinds(this.settings.keybinds);
     this.controls.setControlStyle(this.settings.controlStyle);
     this.controls.setShowTouch(this.settings.showTouch);
+
+    // Toggleable Coordinates display in Top HUD
+    const showCoords = this.settings.showCoords !== false;
+    document.getElementById('hud-coords')?.classList.toggle('hidden', !showCoords);
+    document.getElementById('hud-coords-sep')?.classList.toggle('hidden', !showCoords);
 
     // Toggleable Minecraft Classic UI Vibe & Large iPad UI Scale
     document.body.classList.toggle('mc-theme', this.settings.minecraftUI !== false);
@@ -402,7 +443,9 @@ class BlockCraftGame {
       generateStructures: generateStructures !== false,
       bonusChest: Boolean(bonusChest),
       worldBorderEnabled: Boolean(worldBorderEnabled),
-      worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(worldBorderChunks) || 512)))
+      worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(worldBorderChunks) || 512))),
+      worldSpawn: null,
+      guestStates: {}
     };
     await this.initGameSession(this.worldMeta, null);
     await this.saveCurrentWorld(false);
@@ -430,18 +473,20 @@ class BlockCraftGame {
       generateStructures: data.generateStructures !== false,
       bonusChest: Boolean(data.bonusChest),
       worldBorderEnabled: Boolean(data.worldBorderEnabled),
-      worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(data.worldBorderChunks) || 512)))
+      worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(data.worldBorderChunks) || 512))),
+      worldSpawn: data.worldSpawn || null,
+      guestStates: (data.guestStates && typeof data.guestStates === 'object') ? data.guestStates : {}
     };
     await this.initGameSession(this.worldMeta, data);
   }
 
   getGameRules() {
-    return {
-      difficulty: this.worldMeta?.difficulty || 'normal',
-      mobSpawnRate: typeof this.worldMeta?.mobSpawnRate === 'number' ? this.worldMeta.mobSpawnRate : 1.0,
-      hungerRate: typeof this.worldMeta?.hungerRate === 'number' ? this.worldMeta.hungerRate : 1.0,
-      farmSpeed: typeof this.worldMeta?.farmSpeed === 'number' ? this.worldMeta.farmSpeed : (typeof this.settings?.farmSpeed === 'number' ? this.settings.farmSpeed : 1.0)
-    };
+    const gr = this._gameRules || (this._gameRules = { difficulty: 'normal', mobSpawnRate: 1.0, hungerRate: 1.0, farmSpeed: 1.0 });
+    gr.difficulty = this.worldMeta?.difficulty || 'normal';
+    gr.mobSpawnRate = typeof this.worldMeta?.mobSpawnRate === 'number' ? this.worldMeta.mobSpawnRate : 1.0;
+    gr.hungerRate = typeof this.worldMeta?.hungerRate === 'number' ? this.worldMeta.hungerRate : 1.0;
+    gr.farmSpeed = typeof this.worldMeta?.farmSpeed === 'number' ? this.worldMeta.farmSpeed : (typeof this.settings?.farmSpeed === 'number' ? this.settings.farmSpeed : 1.0);
+    return gr;
   }
 
   setDifficulty(val, silent = false) {
@@ -694,22 +739,41 @@ class BlockCraftGame {
       });
 
       if (saved && saved.player) {
-        this.player.pos.set(saved.player.x, saved.player.y, saved.player.z);
-        this.player.spawnPos.set(
-          saved.player.sx ?? startX,
-          saved.player.sy ?? this.world.getSurfaceY(startX, startZ),
-          saved.player.sz ?? startZ
+        // Rejoin (singleplayer OR multiplayer): keep EXACT saved position if clear; NEVER spawn trapped inside a solid block!
+        const isExactRejoin = saved.isFirstJoin !== true;
+        const safeStand = this.world.ensureSafeStandPos(
+          saved.player.x,
+          saved.player.y,
+          saved.player.z,
+          isExactRejoin
         );
+        this.player.pos.set(safeStand.x, safeStand.y, safeStand.z);
+        const rawSx = saved.player.sx ?? safeStand.x;
+        const rawSz = saved.player.sz ?? safeStand.z;
+        const rawSy = saved.player.sy ?? this.world.getSurfaceY(rawSx, rawSz) + 0.25;
+        this.player.spawnPos.set(rawSx, rawSy, rawSz);
+        if (!meta.worldSpawn) {
+          const ws = this.world.findSafeSpawn(0.5, 0.5);
+          meta.worldSpawn = { x: ws.x, y: this.world.getSurfaceY(ws.x, ws.z) + 0.25, z: ws.z };
+        }
         this.player.yaw = saved.player.yaw || 0;
         this.player.pitch = saved.player.pitch || 0;
         this.player.hp = saved.player.hp ?? 20;
         this.player.hunger = saved.player.hunger ?? 20;
         this.player.xp = saved.player.xp ?? 0;
         this.player.level = saved.player.level ?? 0;
+        if (this.player.mode === 'creative' && saved.player.flying) {
+          this.player.flying = true;
+        }
       } else {
-        const sy = this.world.getSurfaceY(startX, startZ);
-        this.player.pos.set(startX, sy + 0.25, startZ);
-        this.player.spawnPos.set(startX, sy + 0.25, startZ);
+        // First-time world spawn: guaranteed collision-checked open surface (NEVER inside a block/tree/cliff!)
+        const syGuess = this.world.getSurfaceY(startX, startZ) + 0.25;
+        const safeStand = this.world.ensureSafeStandPos(startX, syGuess, startZ, false);
+        startX = safeStand.x;
+        startZ = safeStand.z;
+        this.player.pos.set(safeStand.x, safeStand.y, safeStand.z);
+        this.player.spawnPos.set(safeStand.x, safeStand.y, safeStand.z);
+        meta.worldSpawn = { x: safeStand.x, y: safeStand.y, z: safeStand.z };
 
         // Authentic Minecraft Bonus Chest right beside spawn (with 4 torches & starter supplies!)
         if (meta.bonusChest) {
@@ -788,7 +852,7 @@ class BlockCraftGame {
           : (ms.type === 'great_pyramid'
             ? `Discovered ${ms.name}! (${ms.villagerCount} Villagers & 130+ Underground Secrets!)`
             : `Discovered ${ms.name}! (${ms.villagerCount} Villagers & Deep Dungeon Vaults!)`);
-        this.ui.showToast(msg);
+        this.ui.toast(msg);
       };
       this.entities.populateInitialWildlife(this.player.pos);
 
@@ -891,8 +955,25 @@ class BlockCraftGame {
   }
 
   async loadMultiplayerWorld(snapshot) {
+    const hostWorldId = String(snapshot?.worldId || ('seed_' + (snapshot?.meta?.seed ?? 12345)));
+    const myUid = this.multiplayer?.playerUid || getSavedPlayerUid();
+    const hostGuestState = (snapshot?.guestState && typeof snapshot.guestState === 'object') ? snapshot.guestState : null;
+    const localGuestState = loadGuestWorldState(hostWorldId, myUid);
+
+    // Rejoining? Merge host-saved guest state & local backup (newest timestamp wins -> keeps EXACT position & ALL gear!)
+    let rejoinState = null;
+    if (hostGuestState && localGuestState) {
+      rejoinState = (localGuestState.ts || 0) >= (hostGuestState.ts || 0) ? localGuestState : hostGuestState;
+      // Preserve inventory if one copy missed it
+      if (!rejoinState.inv) rejoinState = { ...rejoinState, inv: hostGuestState.inv || localGuestState.inv };
+    } else {
+      rejoinState = hostGuestState || localGuestState || null;
+    }
+
+    const worldSpawn = snapshot.worldSpawn || snapshot.spawn || { x: 0.5, y: 48, z: 0.5 };
     const meta = {
       id: 'mp_' + Date.now(),
+      hostWorldId,
       name: snapshot?.meta?.name || 'Multiplayer World',
       mode: snapshot?.meta?.mode || 'survival',
       worldType: snapshot?.meta?.worldType || 'infinite',
@@ -903,7 +984,8 @@ class BlockCraftGame {
       hungerRate: snapshot?.meta?.hungerRate ?? 1.0,
       farmSpeed: snapshot?.meta?.farmSpeed ?? 1.0,
       generateStructures: snapshot?.meta?.generateStructures !== false,
-      bonusChest: false
+      bonusChest: false,
+      worldSpawn
     };
     this.worldMeta = meta;
     const saved = {
@@ -918,24 +1000,41 @@ class BlockCraftGame {
       ladderStates: snapshot.ladderStates || [],
       waterloggedLadders: snapshot.waterloggedLadders || [],
       stairStates: snapshot.stairStates || [],
-      player: snapshot.spawn ? {
-        x: snapshot.spawn.x,
-        y: snapshot.spawn.y,
-        z: snapshot.spawn.z,
-        sx: snapshot.spawn.x,
-        sy: snapshot.spawn.y,
-        sz: snapshot.spawn.z,
+      isFirstJoin: !rejoinState,
+      inventory: rejoinState?.inv || null,
+      player: rejoinState && Number.isFinite(rejoinState.x) ? {
+        x: rejoinState.x,
+        y: rejoinState.y,
+        z: rejoinState.z,
+        sx: Number.isFinite(rejoinState.sx) ? rejoinState.sx : worldSpawn.x,
+        sy: Number.isFinite(rejoinState.sy) ? rejoinState.sy : worldSpawn.y,
+        sz: Number.isFinite(rejoinState.sz) ? rejoinState.sz : worldSpawn.z,
+        yaw: rejoinState.yaw || 0,
+        pitch: rejoinState.pitch || 0,
+        hp: rejoinState.hp ?? 20,
+        hunger: rejoinState.hunger ?? 20,
+        xp: rejoinState.xp ?? 0,
+        level: rejoinState.level ?? 0,
+        flying: Boolean(rejoinState.flying)
+      } : {
+        x: worldSpawn.x,
+        y: worldSpawn.y,
+        z: worldSpawn.z,
+        sx: worldSpawn.x,
+        sy: worldSpawn.y,
+        sz: worldSpawn.z,
         yaw: 0,
         pitch: 0,
         hp: 20,
         hunger: 20,
         xp: 0,
         level: 0
-      } : null
+      }
     };
     await this.initGameSession(meta, saved);
     if (snapshot.weather && this.sky) this.sky.weather = snapshot.weather;
-    this.ui.addChatMessage(`Joined ${snapshot.hostName || 'Host'}'s Multiplayer World (${formatRoomCode(this.multiplayer.roomCode)})!`);
+    const rejoinNote = rejoinState ? ' — Restored your position & gear!' : '';
+    this.ui.addChatMessage(`Joined ${snapshot.hostName || 'Host'}'s Multiplayer World (${formatRoomCode(this.multiplayer.roomCode)})${rejoinNote}`);
   }
 
   stopMultiplayerWorld() {
@@ -951,7 +1050,11 @@ class BlockCraftGame {
 
   async saveCurrentWorld(showToast = false) {
     if (!this.running || !this.worldMeta || !this.world || !this.player) return;
-    if (this.multiplayer && this.multiplayer.role === 'guest') return;
+    if (this.multiplayer && this.multiplayer.role === 'guest') {
+      this.multiplayer.saveAndSyncGuestState(true);
+      if (showToast) this.ui.toast('Progress & Gear Saved!');
+      return;
+    }
     const record = {
       id: this.worldMeta.id,
       name: this.worldMeta.name,
@@ -967,6 +1070,8 @@ class BlockCraftGame {
       bonusChest: Boolean(this.worldMeta.bonusChest),
       worldBorderEnabled: Boolean(this.worldMeta.worldBorderEnabled),
       worldBorderChunks: Math.max(2, Math.floor(Number(this.worldMeta.worldBorderChunks) || 16)),
+      worldSpawn: this.worldMeta.worldSpawn || null,
+      guestStates: (this.worldMeta.guestStates && typeof this.worldMeta.guestStates === 'object') ? this.worldMeta.guestStates : {},
       time: this.sky.time,
       dayCount: this.sky.dayCount,
       player: {
@@ -981,7 +1086,8 @@ class BlockCraftGame {
         hp: this.player.hp,
         hunger: this.player.hunger,
         xp: this.player.xp,
-        level: this.player.level
+        level: this.player.level,
+        flying: Boolean(this.player.flying)
       },
       inventory: this.inventory.serialize(),
       modifiedBlocks: Array.from(this.world.modifiedBlocks.entries()),
@@ -1110,6 +1216,19 @@ class BlockCraftGame {
         if (hit && this.player.mode === 'survival') {
           this.inventory.damageSelectedTool(1);
           this.ui.updateHotbar();
+        }
+        return;
+      }
+      // Instant 1-tap breaking for Torches (and any hardness === 0 / instantBreak block) in BOTH Survival & Creative!
+      if (blk && this._attackCooldown <= 0) {
+        const bDef = getBlockDef(blk.blockId);
+        if (bDef && (bDef.instantBreak || bDef.hardness === 0)) {
+          this._attackCooldown = 0.22;
+          this.player.miningProgress = 0;
+          this.player.miningTarget = null;
+          this.player.updateCrackOverlay(null, 0);
+          this.ui.updateMiningRing(0, false);
+          this.breakBlockWithMods(blk.x, blk.y, blk.z, blk.blockId);
         }
       }
     };
@@ -1979,6 +2098,17 @@ class BlockCraftGame {
 
     if (this.player.swingAnim <= 0.1) this.player.swingAnim = 1.0;
 
+    // Instant 1-hit breaking for Torches & hardness=0 blocks (no hold/cracking delay, and brief cooldown so block behind isn't clipped!)
+    if (def.instantBreak || def.hardness === 0) {
+      this.player.miningProgress = 0;
+      this.player.miningTarget = null;
+      this.player.updateCrackOverlay(null, 0);
+      this.ui.updateMiningRing(0, false);
+      this._attackCooldown = 0.20;
+      this.breakBlockWithMods(x, y, z, blockId);
+      return;
+    }
+
     const speed = this.player.getMiningSpeed(def);
     this.player.miningProgress += speed * dt;
     const prog = Math.min(1, this.player.miningProgress);
@@ -2018,6 +2148,13 @@ class BlockCraftGame {
       if (curW !== this._lastViewW || curH !== this._lastViewH) {
         this.onResize();
       }
+    }
+    // Never issue WebGL draw calls while context is lost (prevents black/glitched WebGL state on iPad resume!)
+    const glCtx = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
+    if (this._glContextLost || (glCtx && glCtx.isContextLost && glCtx.isContextLost())) {
+      this._glContextLost = true;
+      this.lastTime = now;
+      return;
     }
     const rawDtMs = now - this.lastTime;
     const dt = Math.min(0.05, rawDtMs / 1000);
@@ -2068,8 +2205,8 @@ class BlockCraftGame {
       const modalOpen = Boolean(this.ui && this.ui.activeModal);
       const lookRemote = (!modalOpen && this.multiplayer) ? this.multiplayer.raycastRemotePlayer(eye, dir, 5.0) : null;
       const lookMob = !modalOpen ? this.entities.raycastMob(eye, dir, 5.2) : null;
-      const heldForRay = this.inventory.getHeldDef();
-      const rayHitLiquids = !!(heldForRay && heldForRay.bucketType === 'empty');
+      const heldDef = this.inventory.getHeldDef();
+      const rayHitLiquids = !!(heldDef && heldDef.bucketType === 'empty');
       this.currentTarget = !modalOpen ? this.world.raycast(eye, dir, 5.5, rayHitLiquids) : null;
 
       const remotePlayerHit = !!(lookRemote && (!this.currentTarget || lookRemote.dist <= this.currentTarget.dist + 0.35));
@@ -2083,7 +2220,6 @@ class BlockCraftGame {
       // - PLACE -> USE when hovering Villager or interactive block (Crafting Table, Furnace, Chest, Door, Bed, TNT)
       // - PLACE -> EAT when holding food (and not hovering an interactive block/villager)
       // - MINE -> DAMAGE when hovering over any animal/mob!
-      const heldDef = this.inventory.getHeldDef();
       const isVillagerHover = !!(mobHit && lookMob.type === 'villager');
       const isPickupFluid = !!(
         !mobHit && this.currentTarget && heldDef && heldDef.bucketType === 'empty' &&
@@ -2237,13 +2373,12 @@ class BlockCraftGame {
       }
       this.world.updateShaders(dt, this.sky);
       if (this.world.updateTorchLights) {
-        const held = this.inventory ? this.inventory.getHeldDef() : null;
-        const heldActive = !!(held && (held.id === 'torch' || held.id === 'glowstone'));
+        const heldActive = !!(heldDef && (heldDef.id === 'torch' || heldDef.id === 'glowstone'));
         if (!this._heldLightInfo) this._heldLightInfo = { active: false, isGlowstone: false, x: 0, y: 0, z: 0 };
         const hi = this._heldLightInfo;
         hi.active = heldActive;
         if (heldActive) {
-          hi.isGlowstone = held.id === 'glowstone';
+          hi.isGlowstone = heldDef.id === 'glowstone';
           hi.x = this.player.pos.x;
           hi.y = this.player.pos.y + 1.45;
           hi.z = this.player.pos.z;

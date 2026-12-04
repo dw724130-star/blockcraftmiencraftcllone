@@ -20,11 +20,18 @@ export function mulberry32(seed) {
   };
 }
 
+// Precomputed branchless gradient tables for 2D & 3D Perlin noise (bit-identical to original grad2/grad3)
+const GRAD2_X = new Float64Array([1, -1, 1, -1, 2, 2, -2, -2]);
+const GRAD2_Y = new Float64Array([2, 2, -2, -2, 1, -1, 1, -1]);
+const GRAD3_X = new Int8Array([1, -1, 1, -1, 1, -1, 1, -1, 0, 0, 0, 0, 1, 0, -1, 0]);
+const GRAD3_Y = new Int8Array([1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1, 1, -1, 1, -1]);
+const GRAD3_Z = new Int8Array([0, 0, 0, 0, 1, 1, -1, -1, 1, 1, -1, -1, 0, 1, 0, -1]);
+// Exact 1 / sum(0.5^i) for octaves 0..8 when gain === 0.5
+const INV_FBM_MAX = new Float64Array([1, 1, 2 / 3, 4 / 7, 8 / 15, 16 / 31, 32 / 63, 64 / 127, 128 / 255]);
+
 function grad3Fast(hash, x, y, z) {
   const h = hash & 15;
-  const u = h < 8 ? x : y;
-  const v = h < 4 ? y : (h === 12 || h === 14 ? x : z);
-  return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
+  return GRAD3_X[h] * x + GRAD3_Y[h] * y + GRAD3_Z[h] * z;
 }
 
 export class Noise {
@@ -87,15 +94,11 @@ export class Noise {
     const xf1 = xf - 1;
     const yf1 = yf - 1;
 
-    // Inlined grad2 for all 4 corners (zero method call overhead!)
-    let uu = aa < 4 ? xf : yf, vv = aa < 4 ? yf : xf;
-    const gAA = ((aa & 1) ? -uu : uu) + ((aa & 2) ? -2.0 * vv : 2.0 * vv);
-    uu = ba < 4 ? xf1 : yf; vv = ba < 4 ? yf : xf1;
-    const gBA = ((ba & 1) ? -uu : uu) + ((ba & 2) ? -2.0 * vv : 2.0 * vv);
-    uu = ab < 4 ? xf : yf1; vv = ab < 4 ? yf1 : xf;
-    const gAB = ((ab & 1) ? -uu : uu) + ((ab & 2) ? -2.0 * vv : 2.0 * vv);
-    uu = bb < 4 ? xf1 : yf1; vv = bb < 4 ? yf1 : xf1;
-    const gBB = ((bb & 1) ? -uu : uu) + ((bb & 2) ? -2.0 * vv : 2.0 * vv);
+    // Branchless LUT grad2 for all 4 corners (zero branches, exact match!)
+    const gAA = GRAD2_X[aa] * xf + GRAD2_Y[aa] * yf;
+    const gBA = GRAD2_X[ba] * xf1 + GRAD2_Y[ba] * yf;
+    const gAB = GRAD2_X[ab] * xf + GRAD2_Y[ab] * yf1;
+    const gBB = GRAD2_X[bb] * xf1 + GRAD2_Y[bb] * yf1;
 
     const x1 = gAA + u * (gBA - gAA);
     const x2 = gAB + u * (gBB - gAB);
@@ -131,18 +134,26 @@ export class Noise {
     const yf1 = yf - 1;
     const zf1 = zf - 1;
 
-    const g000 = grad3Fast(p[AA], xf, yf, zf);
-    const g100 = grad3Fast(p[BA], xf1, yf, zf);
-    const g010 = grad3Fast(p[AB], xf, yf1, zf);
-    const g110 = grad3Fast(p[BB], xf1, yf1, zf);
+    let h = p[AA] & 15;
+    const g000 = GRAD3_X[h] * xf + GRAD3_Y[h] * yf + GRAD3_Z[h] * zf;
+    h = p[BA] & 15;
+    const g100 = GRAD3_X[h] * xf1 + GRAD3_Y[h] * yf + GRAD3_Z[h] * zf;
+    h = p[AB] & 15;
+    const g010 = GRAD3_X[h] * xf + GRAD3_Y[h] * yf1 + GRAD3_Z[h] * zf;
+    h = p[BB] & 15;
+    const g110 = GRAD3_X[h] * xf1 + GRAD3_Y[h] * yf1 + GRAD3_Z[h] * zf;
     const x1 = g000 + u * (g100 - g000);
     const x2 = g010 + u * (g110 - g010);
     const y1 = x1 + v * (x2 - x1);
 
-    const g001 = grad3Fast(p[AA + 1], xf, yf, zf1);
-    const g101 = grad3Fast(p[BA + 1], xf1, yf, zf1);
-    const g011 = grad3Fast(p[AB + 1], xf, yf1, zf1);
-    const g111 = grad3Fast(p[BB + 1], xf1, yf1, zf1);
+    h = p[AA + 1] & 15;
+    const g001 = GRAD3_X[h] * xf + GRAD3_Y[h] * yf + GRAD3_Z[h] * zf1;
+    h = p[BA + 1] & 15;
+    const g101 = GRAD3_X[h] * xf1 + GRAD3_Y[h] * yf + GRAD3_Z[h] * zf1;
+    h = p[AB + 1] & 15;
+    const g011 = GRAD3_X[h] * xf + GRAD3_Y[h] * yf1 + GRAD3_Z[h] * zf1;
+    h = p[BB + 1] & 15;
+    const g111 = GRAD3_X[h] * xf1 + GRAD3_Y[h] * yf1 + GRAD3_Z[h] * zf1;
     const x3 = g001 + u * (g101 - g001);
     const x4 = g011 + u * (g111 - g011);
     const y2 = x3 + v * (x4 - x3);
@@ -151,6 +162,19 @@ export class Noise {
   }
 
   fbm2D(x, y, octaves = 4, lacunarity = 2.0, gain = 0.5) {
+    if (lacunarity === 2.0 && gain === 0.5 && octaves <= 8) {
+      let sum = this.noise2D(x, y);
+      let amp = 0.5;
+      let fx = x * 2.0;
+      let fy = y * 2.0;
+      for (let i = 1; i < octaves; i++) {
+        sum += this.noise2D(fx, fy) * amp;
+        amp *= 0.5;
+        fx *= 2.0;
+        fy *= 2.0;
+      }
+      return sum * INV_FBM_MAX[octaves];
+    }
     let sum = 0;
     let amp = 1;
     let freq = 1;

@@ -14,33 +14,33 @@
   <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link rel="stylesheet" href="css/style.css?v=58" />
+  <link rel="stylesheet" href="css/style.css?v=63" />
   <script type="importmap">
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "./js/blocks.js": "./js/blocks.js?v=58",
-        "./js/textures.js": "./js/textures.js?v=58",
-        "./js/mods.js": "./js/mods.js?v=58",
-        "./js/inventory.js": "./js/inventory.js?v=58",
-        "./js/recipes.js": "./js/recipes.js?v=58",
-        "./js/lod-mesher.js": "./js/lod-mesher.js?v=58",
-        "./js/world-pool.js": "./js/world-pool.js?v=58",
-        "./js/world-worker.js": "./js/world-worker.js?v=58",
-        "./js/noise.js": "./js/noise.js?v=58",
-        "./js/voxel-gi.js": "./js/voxel-gi.js?v=58",
-        "./js/world.js": "./js/world.js?v=58",
-        "./js/mobs.js": "./js/mobs.js?v=58",
-        "./js/player.js": "./js/player.js?v=58",
-        "./js/effects.js": "./js/effects.js?v=58",
-        "./js/audio.js": "./js/audio.js?v=58",
-        "./js/ui.js": "./js/ui.js?v=58",
-        "./js/controls.js": "./js/controls.js?v=58",
-        "./js/sky.js": "./js/sky.js?v=58",
-        "./js/postfx.js": "./js/postfx.js?v=58",
-        "./js/panorama.js": "./js/panorama.js?v=58",
-        "./js/multiplayer.js": "./js/multiplayer.js?v=58",
-        "./js/storage.js": "./js/storage.js?v=58"
+        "./js/blocks.js": "./js/blocks.js?v=63",
+        "./js/textures.js": "./js/textures.js?v=63",
+        "./js/mods.js": "./js/mods.js?v=63",
+        "./js/inventory.js": "./js/inventory.js?v=63",
+        "./js/recipes.js": "./js/recipes.js?v=63",
+        "./js/lod-mesher.js": "./js/lod-mesher.js?v=63",
+        "./js/world-pool.js": "./js/world-pool.js?v=63",
+        "./js/world-worker.js": "./js/world-worker.js?v=63",
+        "./js/noise.js": "./js/noise.js?v=63",
+        "./js/voxel-gi.js": "./js/voxel-gi.js?v=63",
+        "./js/world.js": "./js/world.js?v=63",
+        "./js/mobs.js": "./js/mobs.js?v=63",
+        "./js/player.js": "./js/player.js?v=63",
+        "./js/effects.js": "./js/effects.js?v=63",
+        "./js/audio.js": "./js/audio.js?v=63",
+        "./js/ui.js": "./js/ui.js?v=63",
+        "./js/controls.js": "./js/controls.js?v=63",
+        "./js/sky.js": "./js/sky.js?v=63",
+        "./js/postfx.js": "./js/postfx.js?v=63",
+        "./js/panorama.js": "./js/panorama.js?v=63",
+        "./js/multiplayer.js": "./js/multiplayer.js?v=63",
+        "./js/storage.js": "./js/storage.js?v=63"
       }
     }
   </script>
@@ -393,6 +393,10 @@
             <label for="title-set-adaptive">Adaptive Resolution &amp; Auto-FPS (iPad)</label>
             <input type="checkbox" id="title-set-adaptive" checked />
           </div>
+          <div class="setting-row inline">
+            <label for="title-set-show-coords">Show Coordinates</label>
+            <input type="checkbox" id="title-set-show-coords" checked />
+          </div>
           <div class="setting-row">
             <label>Render Distance: <strong id="title-val-render-dist">6</strong> chunks</label>
             <input type="range" id="title-set-render-dist" min="0" max="23" step="1" value="4" />
@@ -470,7 +474,7 @@
       <div class="hud-center-stack">
         <div class="hud-info-pill" id="hud-info">
           <span id="hud-coords">0, 40, 0</span>
-          <span class="sep">|</span>
+          <span id="hud-coords-sep" class="sep">|</span>
           <span id="hud-biome">Plains</span>
           <span class="sep">|</span>
           <span id="hud-time">Day 1 08:00</span>
@@ -483,11 +487,6 @@
         </button>
       </div>
       <div class="hud-top-right">
-        <div class="right-quick-bar">
-          <button id="btn-mods-hud" class="hud-icon-btn" title="Mods &amp; Add-Ons"><img class="px-ui-icon hud-btn-px" data-px-icon="mods" alt="Mods" /></button>
-          <button id="btn-bag-hud" class="hud-icon-btn" title="Inventory &amp; Craft"><img class="px-ui-icon hud-btn-px" data-px-icon="bag" alt="Bag" /></button>
-          <span id="hud-mode-badge" class="mode-badge">SURVIVAL</span>
-        </div>
         <div id="minimap-wrap" class="minimap-wrap">
           <canvas id="minimap-canvas" width="108" height="108"></canvas>
           <span class="mm-n">N</span>
@@ -559,10 +558,6 @@
           </button>
         </div>
         <div class="action-row-bottom">
-          <button id="btn-sprint" class="touch-action-btn small-btn sprint-btn" aria-label="Toggle Sprint">
-            <img class="px-ui-icon action-px sm" data-px-icon="sprint" alt="" />
-            <span class="btn-lbl">SPRINT</span>
-          </button>
           <button id="btn-sneak" class="touch-action-btn small-btn" aria-label="Sneak or Fly Down">
             <img class="px-ui-icon action-px sm" data-px-icon="sneak" alt="" />
             <span id="btn-sneak-lbl" class="btn-lbl">SNEAK</span>
@@ -886,13 +881,13 @@
       </div>
       <div class="pause-body">
         <div class="pause-actions">
-          <button id="btn-resume" class="mc-btn primary">Resume Game</button>
           <button id="btn-mp-world" class="mc-btn mp-world-btn">
             <img class="px-ui-icon btn-px" data-px-icon="multiplayer" alt="" />
             <span id="btn-mp-world-label">Multiplayer World</span>
           </button>
           <button id="btn-save-quit" class="mc-btn danger">Save &amp; Quit</button>
-          <button id="btn-toggle-mode" class="mc-btn">Switch Mode (Survival / Creative)</button>
+          <button id="btn-toggle-mode" class="mc-btn full-span">Switch Mode (Survival / Creative)</button>
+          <button id="btn-resume" class="mc-btn primary">Resume Game</button>
           <button id="btn-respawn-spawn" class="mc-btn">Teleport to Spawn</button>
         </div>
 
@@ -1024,6 +1019,10 @@
               <option value="joystick">Virtual Joystick</option>
               <option value="dpad">Classic D-Pad</option>
             </select>
+          </div>
+          <div class="setting-row inline">
+            <label for="set-show-coords">Show Coordinates</label>
+            <input type="checkbox" id="set-show-coords" checked />
           </div>
           <div class="setting-row inline">
             <label>Show Touch Controls</label>
@@ -1167,6 +1166,6 @@
   <!-- Floating Inventory Drag Ghost -->
   <div id="drag-ghost" class="drag-ghost hidden"></div>
 
-  <script type="module" src="js/main.js?v=58"></script>
+  <script type="module" src="js/main.js?v=63"></script>
 </body>
 </html>

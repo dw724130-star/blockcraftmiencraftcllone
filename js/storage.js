@@ -6,6 +6,41 @@ const STORE_WORLDS = 'worlds';
 const SETTINGS_KEY = 'blockcraft_settings_v2';
 const PLAYER_NAME_KEY = 'blockcraft_mp_name_v1';
 const PLAYER_SKIN_KEY = 'blockcraft_player_skin_v1';
+const PLAYER_UID_KEY = 'blockcraft_player_uid_v1';
+const GUEST_STATE_PREFIX = 'blockcraft_mp_guest_v1_';
+
+export function getSavedPlayerUid() {
+  try {
+    const existing = localStorage.getItem(PLAYER_UID_KEY);
+    if (existing && existing.trim()) return existing.trim().slice(0, 32);
+    const uid = 'u_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(PLAYER_UID_KEY, uid);
+    return uid;
+  } catch {
+    return 'u_' + Math.random().toString(36).slice(2, 12);
+  }
+}
+
+export function loadGuestWorldState(worldId, uid = null) {
+  if (!worldId) return null;
+  const key = GUEST_STATE_PREFIX + String(worldId) + '_' + String(uid || getSavedPlayerUid());
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGuestWorldState(worldId, state, uid = null) {
+  if (!worldId || !state) return;
+  const key = GUEST_STATE_PREFIX + String(worldId) + '_' + String(uid || getSavedPlayerUid());
+  try {
+    localStorage.setItem(key, JSON.stringify(state));
+  } catch {}
+}
 
 export const PLAYER_SKINS = [
   { id: 'steve',    name: 'Steve',    swatch: '#14a6ad', hair: '#3b2414' },
@@ -79,6 +114,7 @@ export const DEFAULT_SETTINGS = {
   generateStructures: true,
   bonusChest: false,
   controlStyle: 'joystick', // 'joystick' | 'dpad'
+  showCoords: true,
   showTouch: true,
   sound: true,
   minecraftUI: true,   // Classic Minecraft pixel bevel UI theme (revertable)

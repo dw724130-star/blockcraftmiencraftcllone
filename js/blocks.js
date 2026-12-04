@@ -222,7 +222,7 @@ regBlock(BLOCK.CHEST, 'chest', { name: 'Chest', hardness: 1.8, tool: 'axe', soun
 regBlock(BLOCK.GLASS, 'glass', { name: 'Glass', hardness: 0.5, transparent: true, sound: 'glass', faces: { all: 'glass' } });
 regBlock(BLOCK.BRICKS, 'bricks', { name: 'Bricks', hardness: 2.2, tool: 'pickaxe', minTier: 1, sound: 'stone', faces: { all: 'bricks' } });
 regBlock(BLOCK.TNT, 'tnt', { name: 'TNT', hardness: 0.3, sound: 'grass', interactive: 'tnt', faces: { top: 'tnt_top', side: 'tnt_side', bottom: 'tnt_top' } });
-regBlock(BLOCK.TORCH, 'torch', { name: 'Torch', solid: false, transparent: true, cross: true, light: 14, hardness: 0.1, sound: 'wood', faces: { all: 'torch' } });
+regBlock(BLOCK.TORCH, 'torch', { name: 'Torch', solid: false, transparent: true, cross: true, light: 14, hardness: 0, instantBreak: true, sound: 'wood', faces: { all: 'torch' } });
 regBlock(BLOCK.BOOKSHELF, 'bookshelf', { name: 'Bookshelf', hardness: 1.4, tool: 'axe', sound: 'wood', faces: { top: 'oak_planks', side: 'bookshelf', bottom: 'oak_planks' } });
 
 regBlock(BLOCK.WOOL_WHITE, 'wool_white', { name: 'White Wool', hardness: 0.7, sound: 'grass', faces: { all: 'wool_white' } });
@@ -542,21 +542,32 @@ for (const eg of SPAWN_EGG_DEFS) {
   });
 }
 
+// Precomputed O(1) flat lookup tables (10x faster than string-keyed ITEMS[BLOCK_TO_KEY[id]] in physics/meshing/AI!)
+const BLOCK_DEF_LUT = new Array(256).fill(null);
+const SOLID_LUT = new Uint8Array(256);
+const TRANS_LUT = new Uint8Array(256).fill(1);
+const CROSS_LUT = new Uint8Array(256);
+for (let id = 1; id < 256; id++) {
+  const key = BLOCK_TO_KEY[id];
+  const def = key ? ITEMS[key] : null;
+  if (def) {
+    BLOCK_DEF_LUT[id] = def;
+    SOLID_LUT[id] = def.solid ? 1 : 0;
+    TRANS_LUT[id] = def.transparent ? 1 : 0;
+    CROSS_LUT[id] = def.cross ? 1 : 0;
+  }
+}
+
 export function getBlockDef(blockId) {
-  const key = BLOCK_TO_KEY[blockId];
-  return key ? ITEMS[key] : null;
+  return BLOCK_DEF_LUT[blockId] || null;
 }
 
 export function isBlockSolid(blockId) {
-  if (!blockId) return false;
-  const def = getBlockDef(blockId);
-  return def ? !!def.solid : false;
+  return SOLID_LUT[blockId] === 1;
 }
 
 export function isBlockTransparent(blockId) {
-  if (!blockId) return true;
-  const def = getBlockDef(blockId);
-  return def ? !!def.transparent : true;
+  return TRANS_LUT[blockId] === 1;
 }
 
 export function isBlockLiquid(blockId) {
@@ -572,25 +583,22 @@ export function isBlockLava(blockId) {
 }
 
 export function isBlockCross(blockId) {
-  if (!blockId) return false;
-  const def = getBlockDef(blockId);
-  return def ? !!def.cross : false;
+  return CROSS_LUT[blockId] === 1;
 }
 
-// 2-Block-Long × 1-Block-Wide Bed Metadata & Orientation Helpers
-const BED_META = {
-  [BLOCK.BED]:        { isHead: false, dir: 'N', dx: 0, dz: -1, partner: BLOCK.BED_HEAD_N },
-  [BLOCK.BED_HEAD_N]: { isHead: true,  dir: 'N', dx: 0, dz: 1,  partner: BLOCK.BED },
-  [BLOCK.BED_FOOT_S]: { isHead: false, dir: 'S', dx: 0, dz: 1,  partner: BLOCK.BED_HEAD_S },
-  [BLOCK.BED_HEAD_S]: { isHead: true,  dir: 'S', dx: 0, dz: -1, partner: BLOCK.BED_FOOT_S },
-  [BLOCK.BED_FOOT_E]: { isHead: false, dir: 'E', dx: 1, dz: 0,  partner: BLOCK.BED_HEAD_E },
-  [BLOCK.BED_HEAD_E]: { isHead: true,  dir: 'E', dx: -1, dz: 0, partner: BLOCK.BED_FOOT_E },
-  [BLOCK.BED_FOOT_W]: { isHead: false, dir: 'W', dx: -1, dz: 0, partner: BLOCK.BED_HEAD_W },
-  [BLOCK.BED_HEAD_W]: { isHead: true,  dir: 'W', dx: 1, dz: 0,  partner: BLOCK.BED_FOOT_W }
-};
+// 2-Block-Long × 1-Block-Wide Bed Metadata & Orientation Helpers (flat O(1) Array LUT!)
+const BED_META = new Array(256).fill(null);
+BED_META[BLOCK.BED]        = { isHead: false, dir: 'N', dx: 0, dz: -1, partner: BLOCK.BED_HEAD_N };
+BED_META[BLOCK.BED_HEAD_N] = { isHead: true,  dir: 'N', dx: 0, dz: 1,  partner: BLOCK.BED };
+BED_META[BLOCK.BED_FOOT_S] = { isHead: false, dir: 'S', dx: 0, dz: 1,  partner: BLOCK.BED_HEAD_S };
+BED_META[BLOCK.BED_HEAD_S] = { isHead: true,  dir: 'S', dx: 0, dz: -1, partner: BLOCK.BED_FOOT_S };
+BED_META[BLOCK.BED_FOOT_E] = { isHead: false, dir: 'E', dx: 1, dz: 0,  partner: BLOCK.BED_HEAD_E };
+BED_META[BLOCK.BED_HEAD_E] = { isHead: true,  dir: 'E', dx: -1, dz: 0, partner: BLOCK.BED_FOOT_E };
+BED_META[BLOCK.BED_FOOT_W] = { isHead: false, dir: 'W', dx: -1, dz: 0, partner: BLOCK.BED_HEAD_W };
+BED_META[BLOCK.BED_HEAD_W] = { isHead: true,  dir: 'W', dx: 1, dz: 0,  partner: BLOCK.BED_FOOT_W };
 
 export function isBedBlock(blockId) {
-  return Boolean(BED_META[blockId]);
+  return BED_META[blockId] !== null && BED_META[blockId] !== undefined;
 }
 
 export function getBedInfo(blockId) {

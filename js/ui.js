@@ -25,6 +25,24 @@ function rdLabel(v) {
   return v >= 768 ? `${v} (Mega LOD)` : (v > 128 ? `${v} (Ultra LOD)` : (v > 10 ? `${v} (LOD)` : `${v}`));
 }
 
+const HUD_EFFECT_KEYS = ['speed', 'jump', 'regen', 'nightvision'];
+const HUD_EFFECT_NAMES = ['Speed', 'Jump Boost', 'Regen', 'Night Vision'];
+const MINIMAP_BIOME_COLORS = {
+  Plains: '#5da135',
+  Forest: '#387526',
+  'Birch Forest': '#66a83c',
+  Desert: '#dfd09c',
+  'Snowy Taiga': '#e4f0fa',
+  Mountains: '#8a919c',
+  Savanna: '#a8ab46',
+  Jungle: '#2b9c30',
+  Badlands: '#c96836',
+  Swamp: '#4f663a',
+  'Cherry Grove': '#f2a2c2',
+  Ocean: '#1e64b4',
+  'Deep Ocean': '#134280'
+};
+
 const KEYBIND_ACTIONS = [
   { id: 'forward', label: 'Move Forward' },
   { id: 'backward', label: 'Move Backward' },
@@ -607,12 +625,12 @@ export class UIManager {
     });
 
     // HUD buttons
-    document.getElementById('btn-inventory').addEventListener('click', () => this.openInventory(false));
-    document.getElementById('btn-bag-hud').addEventListener('click', () => this.openInventory(false));
-    document.getElementById('btn-mods-hud').addEventListener('click', () => this.openModsModal());
-    document.getElementById('btn-pause').addEventListener('click', () => this.openPause());
-    document.getElementById('btn-chat').addEventListener('click', () => this.openChat());
-    document.getElementById('btn-camera').addEventListener('click', () => {
+    document.getElementById('btn-inventory')?.addEventListener('click', () => this.openInventory(false));
+    document.getElementById('btn-bag-hud')?.addEventListener('click', () => this.openInventory(false));
+    document.getElementById('btn-mods-hud')?.addEventListener('click', () => this.openModsModal());
+    document.getElementById('btn-pause')?.addEventListener('click', () => this.openPause());
+    document.getElementById('btn-chat')?.addEventListener('click', () => this.openChat());
+    document.getElementById('btn-camera')?.addEventListener('click', () => {
       if (this.game) this.game.toggleCamera();
     });
 
@@ -715,6 +733,18 @@ export class UIManager {
     });
     document.getElementById('set-control-style').addEventListener('change', (e) => {
       if (this.game) this.game.updateSetting('controlStyle', e.target.value);
+    });
+    document.getElementById('set-show-coords')?.addEventListener('change', (e) => {
+      if (this.game) {
+        this.game.updateSetting('showCoords', e.target.checked);
+        this.syncSettingsUI(this.game.settings);
+      }
+    });
+    document.getElementById('title-set-show-coords')?.addEventListener('change', (e) => {
+      if (this.game) {
+        this.game.updateSetting('showCoords', e.target.checked);
+        this.syncSettingsUI(this.game.settings);
+      }
     });
     document.getElementById('set-show-touch').addEventListener('change', (e) => {
       if (this.game) this.game.updateSetting('showTouch', e.target.checked);
@@ -958,6 +988,10 @@ export class UIManager {
     const tAdpEl = document.getElementById('title-set-adaptive');
     if (tAdpEl) tAdpEl.checked = settings.adaptiveQuality !== false;
     document.getElementById('set-control-style').value = settings.controlStyle;
+    const scEl = document.getElementById('set-show-coords');
+    if (scEl) scEl.checked = settings.showCoords !== false;
+    const tScEl = document.getElementById('title-set-show-coords');
+    if (tScEl) tScEl.checked = settings.showCoords !== false;
     document.getElementById('set-show-touch').checked = settings.showTouch;
     document.getElementById('set-sound').checked = settings.sound;
     const cheatCb = document.getElementById('set-allow-cheats');
@@ -1093,7 +1127,22 @@ export class UIManager {
     if (show) {
       this.showTitleView('home');
     } else {
-      this._stopTitle3DLoop();
+      // Release the Title Screen's 2nd WebGL context completely during gameplay so iPad Safari NEVER evicts main WebGL or skin textures!
+      this._disposeTitle3DPreview();
+    }
+  }
+
+  // Called when returning from iOS/iPadOS background or WebGL context restore so Inventory 2D canvas & icons repaint cleanly
+  onResumeFromBackground(refreshIcons = false) {
+    this._inv2d = null;
+    if (refreshIcons && this.game && this.game.running) {
+      this.updateHotbar();
+      if (this.activeModal === 'inventory-modal') this.renderInventoryModal();
+      else if (this.activeModal === 'crafting-modal') this.renderCraftingModal();
+      else if (this.activeModal === 'chest-modal') this.renderChestModal();
+      else if (this.activeModal === 'furnace-modal') this.renderFurnaceModal();
+    } else if (this.activeModal === 'inventory-modal') {
+      this.renderPlayerPreview();
     }
   }
 
@@ -1150,13 +1199,16 @@ export class UIManager {
   updateHotbar() {
     if (!this.game) return;
     const inv = this.game.inventory;
-    const slots = document.querySelectorAll('#hotbar-slots .hotbar-slot');
-    slots.forEach((el, i) => {
+    const slots = this._hotbarSlotEls || (this._hotbarSlotEls = document.querySelectorAll('#hotbar-slots .hotbar-slot'));
+    for (let i = 0; i < slots.length; i++) {
+      const el = slots[i];
       el.classList.toggle('selected', i === inv.selected);
       this.renderSlotContent(el, inv.slots[i]);
-    });
+    }
     const held = inv.getHeldDef();
-    document.getElementById('held-item-name').textContent = held ? held.name : '';
+    const heldName = held ? held.name : '';
+    const heldEl = this._heldItemNameEl || (this._heldItemNameEl = document.getElementById('held-item-name'));
+    if (heldEl && heldEl.textContent !== heldName) heldEl.textContent = heldName;
   }
 
   updateStats(force = false) {
@@ -1170,23 +1222,34 @@ export class UIManager {
     this._lastStatsKey = key;
 
     this.dom.survBars.classList.toggle('hidden', !isSurvival);
-    if (p.flying) {
-      this.dom.modeBadge.innerHTML = `${p.mode.toUpperCase()} <img class="px-ui-icon inline-px" src="${this.textures.getUiIcon('wing')}" alt="" />`;
-    } else {
-      this.dom.modeBadge.textContent = p.mode.toUpperCase();
+    if (this.dom.modeBadge) {
+      if (p.flying) {
+        this.dom.modeBadge.innerHTML = `${p.mode.toUpperCase()} <img class="px-ui-icon inline-px" src="${this.textures.getUiIcon('wing')}" alt="" />`;
+      } else {
+        this.dom.modeBadge.textContent = p.mode.toUpperCase();
+      }
     }
     if (!isSurvival) return;
 
     const icons = this.textures.hudIcons || {};
+    // Reuse existing <img> nodes in place to avoid tearing down/rebuilding 20+ DOM nodes on every HP/hunger tick
     const makePxRow = (el, keys, lowAlert = false) => {
-      el.innerHTML = '';
       el.classList.toggle('low-alert', lowAlert);
-      for (const k of keys) {
-        const img = document.createElement('img');
-        img.className = 'hud-px-icon';
-        img.src = icons[k] || '';
-        img.alt = '';
-        el.appendChild(img);
+      const count = keys.length;
+      while (el.children.length > count) el.removeChild(el.lastChild);
+      for (let i = 0; i < count; i++) {
+        const k = keys[i];
+        let img = el.children[i];
+        if (!img) {
+          img = document.createElement('img');
+          img.className = 'hud-px-icon';
+          img.alt = '';
+          el.appendChild(img);
+        }
+        if (img._iconKey !== k) {
+          img._iconKey = k;
+          img.src = icons[k] || '';
+        }
       }
     };
 
@@ -1293,16 +1356,31 @@ export class UIManager {
   }
 
   updateMiningRing(progress, isEating = false) {
+    const active = progress > 0 && progress < 1;
+    if (!active) {
+      if (this._miningRingVisible !== false) {
+        this._miningRingVisible = false;
+        this._miningRingEating = false;
+        this._miningRingOffset = -1;
+        this.dom.breakRing.classList.add('hidden');
+        this.dom.breakRing.classList.remove('eating');
+      }
+      return;
+    }
     const ring = this.dom.breakRing;
-    const fill = this.dom.breakFill;
-    if (progress > 0 && progress < 1) {
+    if (this._miningRingVisible !== true) {
+      this._miningRingVisible = true;
       ring.classList.remove('hidden');
-      ring.classList.toggle('eating', Boolean(isEating));
-      const circ = 113.1;
-      fill.setAttribute('stroke-dashoffset', String(circ * (1 - progress)));
-    } else {
-      ring.classList.add('hidden');
-      ring.classList.remove('eating');
+    }
+    const eatBool = Boolean(isEating);
+    if (this._miningRingEating !== eatBool) {
+      this._miningRingEating = eatBool;
+      ring.classList.toggle('eating', eatBool);
+    }
+    const offsetQ = Math.round(113.1 * (1 - progress) * 10) * 0.1;
+    if (offsetQ !== this._miningRingOffset) {
+      this._miningRingOffset = offsetQ;
+      this.dom.breakFill.setAttribute('stroke-dashoffset', String(offsetQ));
     }
   }
 
@@ -1392,26 +1470,33 @@ export class UIManager {
   updateEffectsHUD(statusEffects) {
     const el = this.dom.effectsHud;
     if (!el || !statusEffects) return;
-    const names = { speed: 'Speed', jump: 'Jump Boost', regen: 'Regen', nightvision: 'Night Vision' };
-    const active = [];
-    for (const k of Object.keys(names)) {
-      const s = Math.ceil(statusEffects[k] || 0);
-      if (s > 0) active.push([k, names[k], s]);
+    // Zero-alloc fast path when no potion effects are active (99% of frames)
+    const s0 = Math.ceil(statusEffects.speed || 0);
+    const s1 = Math.ceil(statusEffects.jump || 0);
+    const s2 = Math.ceil(statusEffects.regen || 0);
+    const s3 = Math.ceil(statusEffects.nightvision || 0);
+    if (s0 <= 0 && s1 <= 0 && s2 <= 0 && s3 <= 0) {
+      if (this._lastEffectsKey !== '') {
+        this._lastEffectsKey = '';
+        el.classList.add('hidden');
+        el.innerHTML = '';
+      }
+      return;
     }
-    const key = active.map((a) => `${a[0]}:${a[2]}`).join('|');
+    const key = `${s0}|${s1}|${s2}|${s3}`;
     if (key === this._lastEffectsKey) return;
     this._lastEffectsKey = key;
 
-    if (active.length === 0) {
-      el.classList.add('hidden');
-      el.innerHTML = '';
-      return;
+    const secs = [s0, s1, s2, s3];
+    const potionSrc = this.textures.getUiIcon('potion');
+    let html = '';
+    for (let i = 0; i < 4; i++) {
+      if (secs[i] > 0) {
+        html += `<div class="effect-pill"><img class="px-ui-icon inline-px" src="${potionSrc}" alt="" /><span>${HUD_EFFECT_NAMES[i]} ${secs[i]}s</span></div>`;
+      }
     }
     el.classList.remove('hidden');
-    const potionSrc = this.textures.getUiIcon('potion');
-    el.innerHTML = active
-      .map(([, label, sec]) => `<div class="effect-pill"><img class="px-ui-icon inline-px" src="${potionSrc}" alt="" /><span>${label} ${sec}s</span></div>`)
-      .join('');
+    el.innerHTML = html;
   }
 
   showDeathScreen(reason) {
@@ -2772,63 +2857,81 @@ export class UIManager {
     }
   }
 
-  // --- LIVE MINI-MAP RADAR (Offscreen-cached terrain for 98% less CPU!) ---
+  // --- LIVE MINI-MAP RADAR (Incremental scroll-blitted biome cache for ~20x less CPU while walking!) ---
   renderMinimap(player, world, entities, biomeName = 'Plains') {
     const canvas = this.dom.mmCanvas;
     if (!canvas || !this.game?.mods?.isEnabled('minimap')) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = this._mmCtx || (this._mmCtx = canvas.getContext('2d'));
     const w = canvas.width;
     const h = canvas.height;
     const half = w / 2;
     const scale = 2;
     const step = 6;
+    const cellWorld = step * scale; // 12 world blocks per minimap cell
+    const bgW = w + step * 2;
+    const bgH = h + step * 2;
 
     const px = Math.floor(player.pos.x);
     const pz = Math.floor(player.pos.z);
+    const cx0 = Math.floor(px / cellWorld) * cellWorld;
+    const cz0 = Math.floor(pz / cellWorld) * cellWorld;
 
-    if (!this._mmBgCanvas) {
+    if (!this._mmBgCanvas || this._mmBgCanvas.width !== bgW || this._mmBgCanvas.height !== bgH) {
       this._mmBgCanvas = document.createElement('canvas');
-      this._mmBgCanvas.width = w;
-      this._mmBgCanvas.height = h;
+      this._mmBgCanvas.width = bgW;
+      this._mmBgCanvas.height = bgH;
+      this._mmBgCtx = this._mmBgCanvas.getContext('2d');
+      this._mmTmpCanvas = document.createElement('canvas');
+      this._mmTmpCanvas.width = bgW;
+      this._mmTmpCanvas.height = bgH;
+      this._mmTmpCtx = this._mmTmpCanvas.getContext('2d');
+      this._mmLastSeed = null;
     }
 
-    // Only recompute biome terrain grid when player moves >= 4 blocks or switches worlds!
-    if (
-      this._mmLastSeed !== world.seed ||
-      Math.abs(px - this._mmLastPx) >= 4 ||
-      Math.abs(pz - this._mmLastPz) >= 4
-    ) {
+    // Incrementally scroll-blit the cached biome grid when crossing a 12-block cell boundary
+    if (this._mmLastSeed !== world.seed || this._mmLastCx !== cx0 || this._mmLastCz !== cz0) {
+      const bctx = this._mmBgCtx;
+      const cols = Math.ceil(bgW / step);
+      const rows = Math.ceil(bgH / step);
+      let validMinX = 0, validMaxX = 0, validMinY = 0, validMaxY = 0;
+
+      if (this._mmLastSeed === world.seed && typeof this._mmLastCx === 'number') {
+        const dxCells = Math.round((cx0 - this._mmLastCx) / cellWorld);
+        const dzCells = Math.round((cz0 - this._mmLastCz) / cellWorld);
+        if (Math.abs(dxCells) < cols && Math.abs(dzCells) < rows) {
+          this._mmTmpCtx.clearRect(0, 0, bgW, bgH);
+          this._mmTmpCtx.drawImage(this._mmBgCanvas, 0, 0);
+          bctx.clearRect(0, 0, bgW, bgH);
+          bctx.drawImage(this._mmTmpCanvas, -dxCells * step, -dzCells * step);
+          validMinX = Math.max(0, -dxCells);
+          validMaxX = Math.min(cols, cols - dxCells);
+          validMinY = Math.max(0, -dzCells);
+          validMaxY = Math.min(rows, rows - dzCells);
+        }
+      }
+
       this._mmLastSeed = world.seed;
-      this._mmLastPx = px;
-      this._mmLastPz = pz;
-      const bctx = this._mmBgCanvas.getContext('2d');
-      const biomeColors = {
-        Plains: '#5da135',
-        Forest: '#387526',
-        'Birch Forest': '#66a83c',
-        Desert: '#dfd09c',
-        'Snowy Taiga': '#e4f0fa',
-        Mountains: '#8a919c',
-        Savanna: '#a8ab46',
-        Jungle: '#2b9c30',
-        Badlands: '#c96836',
-        Swamp: '#4f663a',
-        'Cherry Grove': '#f2a2c2',
-        Ocean: '#1e64b4',
-        'Deep Ocean': '#134280'
-      };
-      for (let sy = 0; sy < h; sy += step) {
-        for (let sx = 0; sx < w; sx += step) {
-          const wx = px + (sx - half) * scale;
-          const wz = pz + (sy - half) * scale;
+      this._mmLastCx = cx0;
+      this._mmLastCz = cz0;
+
+      for (let gy = 0; gy < rows; gy++) {
+        const sy = gy * step;
+        const wz = cz0 + (sy - step - half) * scale;
+        const yInValid = gy >= validMinY && gy < validMaxY;
+        for (let gx = 0; gx < cols; gx++) {
+          if (yInValid && gx >= validMinX && gx < validMaxX) continue;
+          const sx = gx * step;
+          const wx = cx0 + (sx - step - half) * scale;
           const b = world.getBiomeAt(wx, wz);
-          bctx.fillStyle = biomeColors[b] || '#5da135';
+          bctx.fillStyle = MINIMAP_BIOME_COLORS[b] || '#5da135';
           bctx.fillRect(sx, sy, step, step);
         }
       }
     }
 
-    ctx.drawImage(this._mmBgCanvas, 0, 0);
+    const ox = -step - (px - cx0) / scale;
+    const oy = -step - (pz - cz0) / scale;
+    ctx.drawImage(this._mmBgCanvas, ox, oy);
 
     // Draw nearby villages as gold markers (and Underground Villages as bright cyan-teal diamonds!)
     let nearestVDist = Infinity;
@@ -2997,6 +3100,34 @@ export class UIManager {
       cancelAnimationFrame(this._titlePreviewRAF);
       this._titlePreviewRAF = null;
     }
+  }
+
+  _disposeTitle3DPreview() {
+    this._stopTitle3DLoop();
+    const ctx3d = this._title3d;
+    if (!ctx3d) return;
+    this._title3d = null;
+    try {
+      const { renderer, scene } = ctx3d;
+      if (scene) {
+        scene.traverse((obj) => {
+          if (obj.isMesh) {
+            obj.geometry?.dispose();
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m && typeof m.dispose === 'function') m.dispose();
+            }
+          }
+        });
+      }
+      if (renderer) {
+        const gl = renderer.getContext ? renderer.getContext() : null;
+        renderer.dispose();
+        if (gl && gl.getExtension) {
+          gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+      }
+    } catch {}
   }
 
   _drawTitle3DFrame() {

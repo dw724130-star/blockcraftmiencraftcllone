@@ -22,15 +22,19 @@ const OPAQUE_BUF = new Uint8Array(VOL_LEN); // 0 = air/open, 1 = translucent att
 // Ring buffer BFS queue (262,144 slots = power of 2 mask for ultra-fast wraparound!)
 const Q_MASK = 262143;
 const BFS_Q = new Int32Array(Q_MASK + 1);
+// Cached neighbor column highest-opaque Y for fast cross-chunk cave-mouth skylight halo (16 cols * 12 depth)
+const NBR_SKY_TOP = new Int16Array(16 * 12);
 
-// Emissive RGB light lookup table [blockId * 3 + channel] (0..15 per channel)
+// Emissive RGB light lookup table [blockId * 3 + channel] (0..15 per channel) + O(1) flag LUT
 // Gives distinct physically-inspired colored radiance (amber torches, gold glowstone, red-orange lava, cyan diamond/ice!)
 const EMIT_RGB = new Uint8Array(256 * 3);
+const EMIT_FLAG = new Uint8Array(256);
 function setEmit(id, r, g, b) {
   if (!id) return;
   EMIT_RGB[id * 3] = r;
   EMIT_RGB[id * 3 + 1] = g;
   EMIT_RGB[id * 3 + 2] = b;
+  EMIT_FLAG[id] = (r | g | b) ? 1 : 0;
 }
 setEmit(BLOCK.TORCH, 15, 11, 5);
 setEmit(BLOCK.GLOWSTONE, 15, 14, 9);
@@ -134,11 +138,13 @@ export class VoxelGIVolume {
    *  1. Wall-occluded Sky Sunlight BFS (0..15)
    *  2. Wall-occluded Colored RGB Emissive BFS (0..15 per channel, including cross-chunk border emitters!)
    *  3. 1-Bounce Indirect Sunlight Color Bleeding BFS (0..15 per channel)
+   * `nbrEmitMask`: bitmask of cardinal neighbors that may contain emitters (1=-X, 2=+X, 4=-Z, 8=+Z; boolean true -> 15)
    */
-  compute(data, fastGet, transTable, yLimit, hasNeighborEmitters = true) {
+  compute(data, fastGet, transTable, yLimit, nbrEmitMask = 15) {
     const H = Math.min(MAX_H, yLimit + 2);
     this.activeH = H;
     const total = H * SLICE_STRIDE;
+    const mask = typeof nbrEmitMask === 'number' ? nbrEmitMask : (nbrEmitMask ? 15 : 0);
 
     SKY_BUF.fill(0, 0, total);
     BLK_R.fill(0, 0, total);
@@ -154,208 +160,485 @@ export class VoxelGIVolume {
     let foundEmitter = false;
 
     // 1. Populate opacity map & seed all local + border-adjacent colored emissive light sources!
+    // Split interior 16x16 (direct linear data[] scan, ZERO fastGet calls!) from thin 1-block border ring!
     for (let y = 0; y < H; y++) {
       const yStr = y * SLICE_STRIDE;
       const yOff = y << 8;
-      for (let gz = 0; gz < PAD_W; gz++) {
-        const lz = gz - 1;
-        const zStr = yStr + gz * PAD_W;
-        const inZ = lz >= 0 && lz < 16;
-        const zOff = lz << 4;
-        for (let gx = 0; gx < PAD_W; gx++) {
-          const lx = gx - 1;
-          const bid = (inZ && lx >= 0 && lx < 16)
-            ? data[lx + zOff + yOff]
-            : fastGet(lx, y, lz);
+      const yPack = y << 10;
+
+      // 1a. Fast interior 16x16 (gx=1..16, gz=1..16)
+      for (let lz = 0; lz < 16; lz++) {
+        const zStr = yStr + (lz + 1) * PAD_W + 1;
+        const dataRow = yOff + (lz << 4);
+        const zPack = yPack | ((lz + 1) << 5);
+        for (let lx = 0; lx < 16; lx++) {
+          const bid = data[dataRow + lx];
           if (bid === 0) continue;
-          const idx = zStr + gx;
+          const idx = zStr + lx;
           if (transTable[bid] === 0) {
             OPAQUE_BUF[idx] = 2;
           } else if (ATTEN_TABLE[bid]) {
             OPAQUE_BUF[idx] = 1;
           }
-          const eOff = bid * 3;
-          const er = EMIT_RGB[eOff];
-          const eg = EMIT_RGB[eOff + 1];
-          const eb = EMIT_RGB[eOff + 2];
-          if ((er | eg | eb) !== 0) {
+          if (EMIT_FLAG[bid]) {
             foundEmitter = true;
-            BLK_R[idx] = er;
-            BLK_G[idx] = eg;
-            BLK_B[idx] = eb;
-            BFS_Q[qTail] = idx;
+            const eOff = bid * 3;
+            BLK_R[idx] = EMIT_RGB[eOff];
+            BLK_G[idx] = EMIT_RGB[eOff + 1];
+            BLK_B[idx] = EMIT_RGB[eOff + 2];
+            BFS_Q[qTail] = zPack | (lx + 1);
+            qTail = (qTail + 1) & Q_MASK;
+          }
+        }
+      }
+
+      // 1b. Thin 1-block border ring (gz=0, gz=17 for gx=0..17; and gx=0, gx=17 for gz=1..16)
+      for (let gx = 0; gx < 18; gx++) {
+        const lx = gx - 1;
+        // gz = 0 (lz = -1)
+        let bid = fastGet(lx, y, -1);
+        if (bid !== 0) {
+          const idx = yStr + gx;
+          if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          if (EMIT_FLAG[bid]) {
+            foundEmitter = true;
+            const eOff = bid * 3;
+            BLK_R[idx] = EMIT_RGB[eOff];
+            BLK_G[idx] = EMIT_RGB[eOff + 1];
+            BLK_B[idx] = EMIT_RGB[eOff + 2];
+            BFS_Q[qTail] = yPack | gx;
+            qTail = (qTail + 1) & Q_MASK;
+          }
+        }
+        // gz = 17 (lz = 16)
+        bid = fastGet(lx, y, 16);
+        if (bid !== 0) {
+          const idx = yStr + 17 * PAD_W + gx;
+          if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          if (EMIT_FLAG[bid]) {
+            foundEmitter = true;
+            const eOff = bid * 3;
+            BLK_R[idx] = EMIT_RGB[eOff];
+            BLK_G[idx] = EMIT_RGB[eOff + 1];
+            BLK_B[idx] = EMIT_RGB[eOff + 2];
+            BFS_Q[qTail] = yPack | (17 << 5) | gx;
+            qTail = (qTail + 1) & Q_MASK;
+          }
+        }
+      }
+      for (let gz = 1; gz < 17; gz++) {
+        const lz = gz - 1;
+        const zStr = yStr + gz * PAD_W;
+        const zPack = yPack | (gz << 5);
+        // gx = 0 (lx = -1)
+        let bid = fastGet(-1, y, lz);
+        if (bid !== 0) {
+          if (transTable[bid] === 0) OPAQUE_BUF[zStr] = 2;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[zStr] = 1;
+          if (EMIT_FLAG[bid]) {
+            foundEmitter = true;
+            const eOff = bid * 3;
+            BLK_R[zStr] = EMIT_RGB[eOff];
+            BLK_G[zStr] = EMIT_RGB[eOff + 1];
+            BLK_B[zStr] = EMIT_RGB[eOff + 2];
+            BFS_Q[qTail] = zPack;
+            qTail = (qTail + 1) & Q_MASK;
+          }
+        }
+        // gx = 17 (lx = 16)
+        bid = fastGet(16, y, lz);
+        if (bid !== 0) {
+          const idx = zStr + 17;
+          if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          if (EMIT_FLAG[bid]) {
+            foundEmitter = true;
+            const eOff = bid * 3;
+            BLK_R[idx] = EMIT_RGB[eOff];
+            BLK_G[idx] = EMIT_RGB[eOff + 1];
+            BLK_B[idx] = EMIT_RGB[eOff + 2];
+            BFS_Q[qTail] = zPack | 17;
             qTail = (qTail + 1) & Q_MASK;
           }
         }
       }
     }
 
-    // Performance: ONLY scan 2..6-block neighbor border halo when an adjacent chunk actually has light emitters!
-    // Cuts ~38,000 fastGet() calls per chunk on 95%+ of natural terrain chunks!
-    if (hasNeighborEmitters) {
-      const seedCrossBorder = (lx, y, lz, bgx, bgz, dist) => {
-        const bid = fastGet(lx, y, lz);
-        if (bid === 0) return;
-        const eOff = bid * 3;
-        const er = EMIT_RGB[eOff] - dist;
-        const eg = EMIT_RGB[eOff + 1] - dist;
-        const eb = EMIT_RGB[eOff + 2] - dist;
-        if (er <= 0 && eg <= 0 && eb <= 0) return;
-        const idx = bgx + bgz * PAD_W + y * SLICE_STRIDE;
-        if (OPAQUE_BUF[idx] === 2) return;
-        let changed = false;
-        if (er > BLK_R[idx]) { BLK_R[idx] = er; changed = true; }
-        if (eg > BLK_G[idx]) { BLK_G[idx] = eg; changed = true; }
-        if (eb > BLK_B[idx]) { BLK_B[idx] = eb; changed = true; }
-        if (changed) {
-          BFS_Q[qTail] = idx;
-          qTail = (qTail + 1) & Q_MASK;
-        }
-      };
+    // Performance & Accuracy: scan 2..12-block neighbor halo ONLY on sides whose neighbor has emitters,
+    // stopping immediately at the first solid opaque block so torches/lava NEVER leak through cave walls!
+    if (mask !== 0) {
+      const mNX = (mask & 1) !== 0;
+      const mPX = (mask & 2) !== 0;
+      const mNZ = (mask & 4) !== 0;
+      const mPZ = (mask & 8) !== 0;
       for (let y = 1; y < H - 1; y++) {
+        const yStr = y * SLICE_STRIDE;
+        const yPack = y << 10;
         for (let i = 0; i < 16; i++) {
-          for (let d = 2; d <= 5; d++) {
-            seedCrossBorder(-d, y, i, 0, i + 1, d - 1);
-            seedCrossBorder(15 + d, y, i, 17, i + 1, d - 1);
-            seedCrossBorder(i, y, -d, i + 1, 0, d - 1);
-            seedCrossBorder(i, y, 15 + d, i + 1, 17, d - 1);
+          const g = i + 1;
+          if (mNX) {
+            const idx = yStr + g * PAD_W;
+            if (OPAQUE_BUF[idx] !== 2) {
+              let att = OPAQUE_BUF[idx] === 1 ? 1 : 0;
+              for (let d = 2; d <= 12; d++) {
+                const bid = fastGet(-d, y, i);
+                if (bid !== 0) {
+                  if (EMIT_FLAG[bid]) {
+                    const eOff = bid * 3;
+                    const dist = d - 1 + att;
+                    const er = EMIT_RGB[eOff] - dist, eg = EMIT_RGB[eOff + 1] - dist, eb = EMIT_RGB[eOff + 2] - dist;
+                    let ch = false;
+                    if (er > BLK_R[idx]) { BLK_R[idx] = er; ch = true; }
+                    if (eg > BLK_G[idx]) { BLK_G[idx] = eg; ch = true; }
+                    if (eb > BLK_B[idx]) { BLK_B[idx] = eb; ch = true; }
+                    if (ch) { BFS_Q[qTail] = yPack | (g << 5); qTail = (qTail + 1) & Q_MASK; }
+                  }
+                  if (transTable[bid] === 0) break;
+                  if (ATTEN_TABLE[bid]) att++;
+                }
+              }
+            }
+          }
+          if (mPX) {
+            const idx = yStr + g * PAD_W + 17;
+            if (OPAQUE_BUF[idx] !== 2) {
+              let att = OPAQUE_BUF[idx] === 1 ? 1 : 0;
+              for (let d = 2; d <= 12; d++) {
+                const bid = fastGet(15 + d, y, i);
+                if (bid !== 0) {
+                  if (EMIT_FLAG[bid]) {
+                    const eOff = bid * 3;
+                    const dist = d - 1 + att;
+                    const er = EMIT_RGB[eOff] - dist, eg = EMIT_RGB[eOff + 1] - dist, eb = EMIT_RGB[eOff + 2] - dist;
+                    let ch = false;
+                    if (er > BLK_R[idx]) { BLK_R[idx] = er; ch = true; }
+                    if (eg > BLK_G[idx]) { BLK_G[idx] = eg; ch = true; }
+                    if (eb > BLK_B[idx]) { BLK_B[idx] = eb; ch = true; }
+                    if (ch) { BFS_Q[qTail] = yPack | (g << 5) | 17; qTail = (qTail + 1) & Q_MASK; }
+                  }
+                  if (transTable[bid] === 0) break;
+                  if (ATTEN_TABLE[bid]) att++;
+                }
+              }
+            }
+          }
+          if (mNZ) {
+            const idx = yStr + g;
+            if (OPAQUE_BUF[idx] !== 2) {
+              let att = OPAQUE_BUF[idx] === 1 ? 1 : 0;
+              for (let d = 2; d <= 12; d++) {
+                const bid = fastGet(i, y, -d);
+                if (bid !== 0) {
+                  if (EMIT_FLAG[bid]) {
+                    const eOff = bid * 3;
+                    const dist = d - 1 + att;
+                    const er = EMIT_RGB[eOff] - dist, eg = EMIT_RGB[eOff + 1] - dist, eb = EMIT_RGB[eOff + 2] - dist;
+                    let ch = false;
+                    if (er > BLK_R[idx]) { BLK_R[idx] = er; ch = true; }
+                    if (eg > BLK_G[idx]) { BLK_G[idx] = eg; ch = true; }
+                    if (eb > BLK_B[idx]) { BLK_B[idx] = eb; ch = true; }
+                    if (ch) { BFS_Q[qTail] = yPack | g; qTail = (qTail + 1) & Q_MASK; }
+                  }
+                  if (transTable[bid] === 0) break;
+                  if (ATTEN_TABLE[bid]) att++;
+                }
+              }
+            }
+          }
+          if (mPZ) {
+            const idx = yStr + 17 * PAD_W + g;
+            if (OPAQUE_BUF[idx] !== 2) {
+              let att = OPAQUE_BUF[idx] === 1 ? 1 : 0;
+              for (let d = 2; d <= 12; d++) {
+                const bid = fastGet(i, y, 15 + d);
+                if (bid !== 0) {
+                  if (EMIT_FLAG[bid]) {
+                    const eOff = bid * 3;
+                    const dist = d - 1 + att;
+                    const er = EMIT_RGB[eOff] - dist, eg = EMIT_RGB[eOff + 1] - dist, eb = EMIT_RGB[eOff + 2] - dist;
+                    let ch = false;
+                    if (er > BLK_R[idx]) { BLK_R[idx] = er; ch = true; }
+                    if (eg > BLK_G[idx]) { BLK_G[idx] = eg; ch = true; }
+                    if (eb > BLK_B[idx]) { BLK_B[idx] = eb; ch = true; }
+                    if (ch) { BFS_Q[qTail] = yPack | (17 << 5) | g; qTail = (qTail + 1) & Q_MASK; }
+                  }
+                  if (transTable[bid] === 0) break;
+                  if (ATTEN_TABLE[bid]) att++;
+                }
+              }
+            }
           }
         }
       }
     }
     this.lastHadEmitters = foundEmitter;
 
-    // 2. Colored RGB Block-Light 3D BFS (strictly occluded by OPAQUE_BUF === 2 solid walls!)
+    // 2. Colored RGB Block-Light 3D BFS (ZERO divisions, ZERO closures per iteration!)
+    const hMinus1 = H - 1;
     while (qHead !== qTail) {
-      const cur = BFS_Q[qHead];
+      const pck = BFS_Q[qHead];
       qHead = (qHead + 1) & Q_MASK;
+      const gx = pck & 31;
+      const gz = (pck >> 5) & 31;
+      const y = pck >> 10;
+      const cur = gx + gz * PAD_W + y * SLICE_STRIDE;
       const cr = BLK_R[cur];
       const cg = BLK_G[cur];
       const cb = BLK_B[cur];
       if (cr <= 1 && cg <= 1 && cb <= 1) continue;
 
-      const y = (cur / SLICE_STRIDE) | 0;
-      const rem = cur - y * SLICE_STRIDE;
-      const gz = (rem / PAD_W) | 0;
-      const gx = rem - gz * PAD_W;
-
-      const pushNbr = (nIdx) => {
-        const op = OPAQUE_BUF[nIdx];
-        if (op === 2) return;
-        const step = op === 1 ? 2 : 1;
-        const nr = cr > step ? cr - step : 0;
-        const ng = cg > step ? cg - step : 0;
-        const nb = cb > step ? cb - step : 0;
-        let mod = false;
-        if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
-        if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
-        if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
-        if (mod) {
-          BFS_Q[qTail] = nIdx;
-          qTail = (qTail + 1) & Q_MASK;
+      let nIdx, op, step, nr, ng, nb, mod;
+      if (gx > 0) {
+        nIdx = cur - 1; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 1; qTail = (qTail + 1) & Q_MASK; }
         }
-      };
-
-      if (gx > 0) pushNbr(cur - 1);
-      if (gx < 17) pushNbr(cur + 1);
-      if (gz > 0) pushNbr(cur - PAD_W);
-      if (gz < 17) pushNbr(cur + PAD_W);
-      if (y > 0) pushNbr(cur - SLICE_STRIDE);
-      if (y + 1 < H) pushNbr(cur + SLICE_STRIDE);
+      }
+      if (gx < 17) {
+        nIdx = cur + 1; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 1; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz > 0) {
+        nIdx = cur - PAD_W; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz < 17) {
+        nIdx = cur + PAD_W; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y > 0) {
+        nIdx = cur - SLICE_STRIDE; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y < hMinus1) {
+        nIdx = cur + SLICE_STRIDE; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          step = op === 1 ? 2 : 1;
+          nr = cr > step ? cr - step : 0; ng = cg > step ? cg - step : 0; nb = cb > step ? cb - step : 0;
+          mod = false;
+          if (nr > BLK_R[nIdx]) { BLK_R[nIdx] = nr; mod = true; }
+          if (ng > BLK_G[nIdx]) { BLK_G[nIdx] = ng; mod = true; }
+          if (nb > BLK_B[nIdx]) { BLK_B[nIdx] = nb; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
     }
 
     // 3. Direct Sky Column Sunlight Drop (15 in open sky, attenuated gently through leaves/water)
     qHead = 0;
     qTail = 0;
+    let minSkyY = hMinus1;
     for (let gz = 0; gz < PAD_W; gz++) {
       const zOff = gz * PAD_W;
       for (let gx = 0; gx < PAD_W; gx++) {
         let s = 15;
-        for (let y = H - 1; y >= 0; y--) {
-          const idx = gx + zOff + y * SLICE_STRIDE;
+        let idx = gx + zOff + hMinus1 * SLICE_STRIDE;
+        let y = hMinus1;
+        for (; y >= 0; y--, idx -= SLICE_STRIDE) {
           const op = OPAQUE_BUF[idx];
           if (op === 2) break;
           if (op === 1) {
             s = s > 2 ? s - 2 : 0;
+            if (s <= 0) break;
           }
-          if (s <= 0) break;
           SKY_BUF[idx] = s;
+        }
+        const lowestLit = y + 1;
+        if (lowestLit < minSkyY) minSkyY = lowestLit;
+      }
+    }
+
+    // 3b. Cross-Chunk Cave-Mouth & Overhang Skylight Halo (eliminates razor-sharp dark walls at chunk borders!)
+    // Scans outward d=2..11 ONLY on shaded non-opaque border cells (stopping immediately at solid stone walls).
+    for (let side = 0; side < 4; side++) {
+      NBR_SKY_TOP.fill(-2);
+      for (let i = 0; i < 16; i++) {
+        const g = i + 1;
+        const baseCell = side === 0 ? (g * PAD_W)
+          : side === 1 ? (g * PAD_W + 17)
+          : side === 2 ? g
+          : (17 * PAD_W + g);
+        const colCacheOff = i * 12;
+        for (let y = hMinus1 - 1; y >= 1; y--) {
+          const idx = y * SLICE_STRIDE + baseCell;
+          const op0 = OPAQUE_BUF[idx];
+          if (op0 === 2) continue;
+          const curSky = SKY_BUF[idx];
+          if (curSky >= 14) continue;
+          let att = op0 === 1 ? 1 : 0;
+          for (let d = 2; d <= 11; d++) {
+            const nx = side === 0 ? -d : (side === 1 ? 15 + d : i);
+            const nz = side === 2 ? -d : (side === 3 ? 15 + d : i);
+            const bid = fastGet(nx, y, nz);
+            if (bid !== 0) {
+              if (transTable[bid] === 0) break;
+              if (ATTEN_TABLE[bid]) att++;
+            }
+            const cand = 15 - (d - 1 + att);
+            if (cand <= curSky) break;
+            const cSlot = colCacheOff + d;
+            let topOpaque = NBR_SKY_TOP[cSlot];
+            if (topOpaque === -2) {
+              topOpaque = -1;
+              for (let sy = hMinus1; sy >= 0; sy--) {
+                const sb = fastGet(nx, sy, nz);
+                if (sb !== 0 && transTable[sb] === 0) { topOpaque = sy; break; }
+              }
+              NBR_SKY_TOP[cSlot] = topOpaque;
+            }
+            if (y > topOpaque) {
+              if (cand > SKY_BUF[idx]) {
+                SKY_BUF[idx] = cand;
+                if (y < minSkyY) minSkyY = y;
+              }
+              break; // closest open sky column along this ray always gives highest cand
+            }
+          }
         }
       }
     }
 
-    // Seed Sky BFS ONLY on sky-lit cells that touch a darker non-opaque neighbor (huge speedup — skips open sky!)
-    for (let y = 0; y < H - 1; y++) {
+    // Seed Sky BFS ONLY on sky-lit cells that touch a darker non-opaque neighbor (starts at minSkyY!)
+    for (let y = minSkyY; y < hMinus1; y++) {
       const yStr = y * SLICE_STRIDE;
+      const yPack = y << 10;
       for (let gz = 0; gz < PAD_W; gz++) {
         const zStr = yStr + gz * PAD_W;
+        const zPack = yPack | (gz << 5);
         for (let gx = 0; gx < PAD_W; gx++) {
           const idx = zStr + gx;
           const s = SKY_BUF[idx];
           if (s <= 1) continue;
-          const needProp =
-            (gx > 0 && OPAQUE_BUF[idx - 1] !== 2 && SKY_BUF[idx - 1] < s - 1) ||
-            (gx < 17 && OPAQUE_BUF[idx + 1] !== 2 && SKY_BUF[idx + 1] < s - 1) ||
-            (gz > 0 && OPAQUE_BUF[idx - PAD_W] !== 2 && SKY_BUF[idx - PAD_W] < s - 1) ||
-            (gz < 17 && OPAQUE_BUF[idx + PAD_W] !== 2 && SKY_BUF[idx + PAD_W] < s - 1) ||
-            (y > 0 && OPAQUE_BUF[idx - SLICE_STRIDE] !== 2 && SKY_BUF[idx - SLICE_STRIDE] < s - 1);
-          if (needProp) {
-            BFS_Q[qTail] = idx;
+          const sm1 = s - 1;
+          if (
+            (gx > 0 && OPAQUE_BUF[idx - 1] !== 2 && SKY_BUF[idx - 1] < sm1) ||
+            (gx < 17 && OPAQUE_BUF[idx + 1] !== 2 && SKY_BUF[idx + 1] < sm1) ||
+            (gz > 0 && OPAQUE_BUF[idx - PAD_W] !== 2 && SKY_BUF[idx - PAD_W] < sm1) ||
+            (gz < 17 && OPAQUE_BUF[idx + PAD_W] !== 2 && SKY_BUF[idx + PAD_W] < sm1) ||
+            (y > 0 && OPAQUE_BUF[idx - SLICE_STRIDE] !== 2 && SKY_BUF[idx - SLICE_STRIDE] < sm1)
+          ) {
+            BFS_Q[qTail] = zPack | gx;
             qTail = (qTail + 1) & Q_MASK;
           }
         }
       }
     }
 
-    // 4. Sky Sunlight 3D BFS (sunlight pours realistically through open doors, windows, archways & cave entrances!)
+    // 4. Sky Sunlight 3D BFS (ZERO divisions, ZERO closures!)
     while (qHead !== qTail) {
-      const cur = BFS_Q[qHead];
+      const pck = BFS_Q[qHead];
       qHead = (qHead + 1) & Q_MASK;
+      const gx = pck & 31;
+      const gz = (pck >> 5) & 31;
+      const y = pck >> 10;
+      const cur = gx + gz * PAD_W + y * SLICE_STRIDE;
       const cs = SKY_BUF[cur];
       if (cs <= 1) continue;
 
-      const y = (cur / SLICE_STRIDE) | 0;
-      const rem = cur - y * SLICE_STRIDE;
-      const gz = (rem / PAD_W) | 0;
-      const gx = rem - gz * PAD_W;
-
-      const pushSky = (nIdx, downStep) => {
-        const op = OPAQUE_BUF[nIdx];
-        if (op === 2) return;
-        const step = op === 1 ? 2 : downStep;
-        const ns = cs > step ? cs - step : 0;
-        if (ns > SKY_BUF[nIdx]) {
-          SKY_BUF[nIdx] = ns;
-          BFS_Q[qTail] = nIdx;
-          qTail = (qTail + 1) & Q_MASK;
+      let nIdx, op, ns;
+      if (gx > 0) {
+        nIdx = cur - 1; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : 1);
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck - 1; qTail = (qTail + 1) & Q_MASK; }
         }
-      };
-
-      if (gx > 0) pushSky(cur - 1, 1);
-      if (gx < 17) pushSky(cur + 1, 1);
-      if (gz > 0) pushSky(cur - PAD_W, 1);
-      if (gz < 17) pushSky(cur + PAD_W, 1);
-      if (y > 0) pushSky(cur - SLICE_STRIDE, cs === 15 ? 0 : 1);
-      if (y + 1 < H) pushSky(cur + SLICE_STRIDE, 1);
+      }
+      if (gx < 17) {
+        nIdx = cur + 1; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : 1);
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck + 1; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz > 0) {
+        nIdx = cur - PAD_W; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : 1);
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck - 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz < 17) {
+        nIdx = cur + PAD_W; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : 1);
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck + 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y > 0) {
+        nIdx = cur - SLICE_STRIDE; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : (cs === 15 ? 0 : 1));
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck - 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y < hMinus1) {
+        nIdx = cur + SLICE_STRIDE; op = OPAQUE_BUF[nIdx];
+        if (op !== 2) {
+          ns = cs - (op === 1 ? 2 : 1);
+          if (ns > SKY_BUF[nIdx]) { SKY_BUF[nIdx] = ns; BFS_Q[qTail] = pck + 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
     }
 
     // 5. Genuine 1-Bounce Indirect Sunlight Color Bleeding!
-    // Every sunlit opaque block injects its surface albedo tint into adjacent air voxels & propagates 3-4 blocks!
     qHead = 0;
     qTail = 0;
-    for (let y = 1; y < H - 1; y++) {
+    const bounceStartY = Math.max(1, minSkyY);
+    for (let y = bounceStartY; y < hMinus1; y++) {
       const yStr = y * SLICE_STRIDE;
+      const yBelowOff = (y - 1) << 8;
+      const yPack = y << 10;
       for (let gz = 1; gz < 17; gz++) {
-        const lz = gz - 1;
         const zStr = yStr + gz * PAD_W;
+        const zBelowOff = yBelowOff + ((gz - 1) << 4);
+        const zPack = yPack | (gz << 5);
         for (let gx = 1; gx < 17; gx++) {
           const idx = zStr + gx;
           if (OPAQUE_BUF[idx] === 2) continue;
           const s = SKY_BUF[idx];
-          if (s < 10) continue; // Only sunlit air cells receive strong direct sun to bounce!
+          if (s < 10) continue;
 
-          // Check block directly underneath (+Y surface receiving primary overhead sunlight)
-          const belowId = data[(gx - 1) + (lz << 4) + ((y - 1) << 8)];
+          const belowId = data[(gx - 1) + zBelowOff];
           if (belowId !== 0) {
             const bOff = belowId * 3;
             const br = BOUNCE_RGB[bOff];
@@ -369,7 +652,7 @@ export class VoxelGIVolume {
               if (sr > BNC_R[idx]) BNC_R[idx] = sr;
               if (sg > BNC_G[idx]) BNC_G[idx] = sg;
               if (sb > BNC_B[idx]) BNC_B[idx] = sb;
-              BFS_Q[qTail] = idx;
+              BFS_Q[qTail] = zPack | gx;
               qTail = (qTail + 1) & Q_MASK;
             }
           }
@@ -377,41 +660,87 @@ export class VoxelGIVolume {
       }
     }
 
-    // Propagate 1-bounce color bleed 4-5 blocks outward (soft tinted bounce onto shaded overhangs, walls & ceilings!)
+    // Propagate 1-bounce color bleed 4-5 blocks outward (ZERO divisions, ZERO closures!)
     while (qHead !== qTail) {
-      const cur = BFS_Q[qHead];
+      const pck = BFS_Q[qHead];
       qHead = (qHead + 1) & Q_MASK;
+      const gx = pck & 31;
+      const gz = (pck >> 5) & 31;
+      const y = pck >> 10;
+      const cur = gx + gz * PAD_W + y * SLICE_STRIDE;
       const cr = BNC_R[cur];
       const cg = BNC_G[cur];
       const cb = BNC_B[cur];
       if (cr <= 3 && cg <= 3 && cb <= 3) continue;
 
-      const y = (cur / SLICE_STRIDE) | 0;
-      const rem = cur - y * SLICE_STRIDE;
-      const gz = (rem / PAD_W) | 0;
-      const gx = rem - gz * PAD_W;
+      const nr3 = cr > 3 ? cr - 3 : 0;
+      const ng3 = cg > 3 ? cg - 3 : 0;
+      const nb3 = cb > 3 ? cb - 3 : 0;
+      let nIdx, mod;
 
-      const pushBounce = (nIdx, atten) => {
-        if (OPAQUE_BUF[nIdx] === 2) return;
-        const nr = cr > atten ? cr - atten : 0;
-        const ng = cg > atten ? cg - atten : 0;
-        const nb = cb > atten ? cb - atten : 0;
-        let mod = false;
-        if (nr > BNC_R[nIdx]) { BNC_R[nIdx] = nr; mod = true; }
-        if (ng > BNC_G[nIdx]) { BNC_G[nIdx] = ng; mod = true; }
-        if (nb > BNC_B[nIdx]) { BNC_B[nIdx] = nb; mod = true; }
-        if (mod) {
-          BFS_Q[qTail] = nIdx;
-          qTail = (qTail + 1) & Q_MASK;
+      if (gx > 0) {
+        nIdx = cur - 1;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          mod = false;
+          if (nr3 > BNC_R[nIdx]) { BNC_R[nIdx] = nr3; mod = true; }
+          if (ng3 > BNC_G[nIdx]) { BNC_G[nIdx] = ng3; mod = true; }
+          if (nb3 > BNC_B[nIdx]) { BNC_B[nIdx] = nb3; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 1; qTail = (qTail + 1) & Q_MASK; }
         }
-      };
-
-      if (gx > 0) pushBounce(cur - 1, 3);
-      if (gx < 17) pushBounce(cur + 1, 3);
-      if (gz > 0) pushBounce(cur - PAD_W, 3);
-      if (gz < 17) pushBounce(cur + PAD_W, 3);
-      if (y + 1 < H) pushBounce(cur + SLICE_STRIDE, 2); // Upward bounce illuminates ceilings & tree undersides!
-      if (y > 0) pushBounce(cur - SLICE_STRIDE, 3);
+      }
+      if (gx < 17) {
+        nIdx = cur + 1;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          mod = false;
+          if (nr3 > BNC_R[nIdx]) { BNC_R[nIdx] = nr3; mod = true; }
+          if (ng3 > BNC_G[nIdx]) { BNC_G[nIdx] = ng3; mod = true; }
+          if (nb3 > BNC_B[nIdx]) { BNC_B[nIdx] = nb3; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 1; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz > 0) {
+        nIdx = cur - PAD_W;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          mod = false;
+          if (nr3 > BNC_R[nIdx]) { BNC_R[nIdx] = nr3; mod = true; }
+          if (ng3 > BNC_G[nIdx]) { BNC_G[nIdx] = ng3; mod = true; }
+          if (nb3 > BNC_B[nIdx]) { BNC_B[nIdx] = nb3; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (gz < 17) {
+        nIdx = cur + PAD_W;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          mod = false;
+          if (nr3 > BNC_R[nIdx]) { BNC_R[nIdx] = nr3; mod = true; }
+          if (ng3 > BNC_G[nIdx]) { BNC_G[nIdx] = ng3; mod = true; }
+          if (nb3 > BNC_B[nIdx]) { BNC_B[nIdx] = nb3; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 32; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y < hMinus1) {
+        nIdx = cur + SLICE_STRIDE;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          const nr2 = cr > 2 ? cr - 2 : 0;
+          const ng2 = cg > 2 ? cg - 2 : 0;
+          const nb2 = cb > 2 ? cb - 2 : 0;
+          mod = false;
+          if (nr2 > BNC_R[nIdx]) { BNC_R[nIdx] = nr2; mod = true; }
+          if (ng2 > BNC_G[nIdx]) { BNC_G[nIdx] = ng2; mod = true; }
+          if (nb2 > BNC_B[nIdx]) { BNC_B[nIdx] = nb2; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck + 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
+      if (y > 0) {
+        nIdx = cur - SLICE_STRIDE;
+        if (OPAQUE_BUF[nIdx] !== 2) {
+          mod = false;
+          if (nr3 > BNC_R[nIdx]) { BNC_R[nIdx] = nr3; mod = true; }
+          if (ng3 > BNC_G[nIdx]) { BNC_G[nIdx] = ng3; mod = true; }
+          if (nb3 > BNC_B[nIdx]) { BNC_B[nIdx] = nb3; mod = true; }
+          if (mod) { BFS_Q[qTail] = pck - 1024; qTail = (qTail + 1) & Q_MASK; }
+        }
+      }
     }
   }
 
@@ -425,7 +754,7 @@ export class VoxelGIVolume {
   getSky(lx, y, lz) {
     if (y >= this.activeH) return 1.0;
     if (y < 0) return 0.0;
-    return SKY_BUF[this.sampleIndex(lx, y, lz)] / 15.0;
+    return SKY_BUF[this.sampleIndex(lx, y, lz)] * (1 / 15);
   }
 
   // Pack RGB block light + RGB bounce into a 24-bit integer key for greedy meshing equality tests
@@ -443,14 +772,20 @@ export class VoxelGIVolume {
   }
 
   isEmissiveBlock(id) {
-    const o = id * 3;
-    return (EMIT_RGB[o] | EMIT_RGB[o + 1] | EMIT_RGB[o + 2]) !== 0;
+    return EMIT_FLAG[id] === 1;
   }
 
   getBlockEmitRGB(id, out) {
     const o = id * 3;
-    out[0] = EMIT_RGB[o] / 15.0;
-    out[1] = EMIT_RGB[o + 1] / 15.0;
-    out[2] = EMIT_RGB[o + 2] / 15.0;
+    out[0] = EMIT_RGB[o] * (1 / 15);
+    out[1] = EMIT_RGB[o + 1] * (1 / 15);
+    out[2] = EMIT_RGB[o + 2] * (1 / 15);
+  }
+
+  getBlockEmitRGBU8(id, out) {
+    const o = id * 3;
+    out[0] = EMIT_RGB[o] * 17;
+    out[1] = EMIT_RGB[o + 1] * 17;
+    out[2] = EMIT_RGB[o + 2] * 17;
   }
 }

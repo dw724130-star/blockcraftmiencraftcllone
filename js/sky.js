@@ -176,31 +176,33 @@ export class SkySystem {
           return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
         }
 
+        const mat2 CLOUD_ROT = mat2(1.632, 1.224, -1.224, 1.632);
+
         float fbmCloud(vec2 p) {
           float v = 0.50 * noise2D(p);
-          p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.04 + vec2(17.1, 31.7);
+          p = CLOUD_ROT * p + vec2(17.1, 31.7);
           v += 0.27 * noise2D(p);
-          p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.03 + vec2(9.4, 21.3);
+          p = CLOUD_ROT * p + vec2(9.4, 21.3);
           v += 0.14 * noise2D(p);
-          p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.05 + vec2(3.7, 11.9);
+          p = CLOUD_ROT * p + vec2(3.7, 11.9);
           v += 0.09 * noise2D(p);
           return v;
         }
 
         float fbmCloudFast(vec2 p) {
           float v = 0.62 * noise2D(p);
-          p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.04 + vec2(17.1, 31.7);
+          p = CLOUD_ROT * p + vec2(17.1, 31.7);
           v += 0.30 * noise2D(p);
-          p = mat2(0.80, 0.60, -0.60, 0.80) * p * 2.03 + vec2(5.2, 13.7);
+          p = CLOUD_ROT * p + vec2(5.2, 13.7);
           v += 0.08 * noise2D(p);
           return v;
         }
 
-        // Henyey-Greenstein Mie forward-scattering phase function (true atmospheric aureole & cloud silver lining!)
+        // Henyey-Greenstein Mie forward-scattering phase function (denom * sqrt(denom) replaces expensive pow(x,1.5)!)
         float hgPhase(float cosTheta, float g) {
           float g2 = g * g;
           float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
-          return (1.0 - g2) / (4.0 * 3.14159 * pow(denom, 1.5));
+          return (1.0 - g2) / (12.56637 * denom * sqrt(denom));
         }
 
         void main() {
@@ -257,13 +259,23 @@ export class SkySystem {
             }
           }
 
-          // 3. Blazing HDR Sun Disc + Multi-Ring Golden Corona
-          float sunHaloTight = pow(sunDot, 160.0) * 1.45;
+          // 3. Blazing HDR Sun Disc + Multi-Ring Golden Corona (fast squaring chain instead of pow(x,160)!)
+          float sd2 = sunDot * sunDot;
+          float sd4 = sd2 * sd2;
+          float sd8 = sd4 * sd4;
+          float sd16 = sd8 * sd8;
+          float sd32 = sd16 * sd16;
+          float sd160 = sd32 * sd32 * sd32 * sd32 * sd32;
+          float sunHaloTight = sd160 * 1.45;
           float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * 4.2;
           skyCol += uSunColor * (sunHaloTight + sunDisc) * sunVisible;
 
           // 4. Crisp Glowing Crescent Moon + Sapphire Lunar Halo
           float moonVisible = smoothstep(-0.08, 0.08, moonDir.y) * clearAmt * (1.0 - uDayFactor * 0.88);
+          float md2 = moonDot * moonDot;
+          float md4 = md2 * md2;
+          float md6 = md4 * md2;
+          float md8 = md4 * md4;
           if (moonVisible > 0.005) {
             vec3 mUp = normalize(vec3(0.0, 1.0, 0.0) - moonDir * moonDir.y + vec3(0.0001, 0.001, 0.0));
             vec3 mRight = normalize(cross(mUp, moonDir));
@@ -275,8 +287,9 @@ export class SkySystem {
             float shadowCut = smoothstep(0.036, 0.041, cutR);
             float crescent = outerDisc * shadowCut;
             float earthshine = outerDisc * (1.0 - shadowCut) * 0.14;
-            float moonGlowTight = pow(moonDot, 48.0) * 0.78;
-            float moonGlowWide = pow(moonDot, 8.0) * 0.34;
+            float md16 = md8 * md8;
+            float moonGlowTight = (md16 * md16 * md16) * 0.78;
+            float moonGlowWide = md8 * 0.34;
             skyCol += vec3(0.76, 0.92, 1.15) * (crescent * 3.4 + earthshine) * moonVisible;
             skyCol += vec3(0.28, 0.62, 1.15) * (moonGlowTight + moonGlowWide) * moonVisible;
           }
@@ -293,10 +306,12 @@ export class SkySystem {
 
             // Multi-slice 3D Volumetric Cumulus Slab with Beer-Powder Self-Shadowing & HG Silver Lining!
             int steps = int(clamp(uCloudSteps, 1.0, 4.0));
+            vec2 baseCloudUv = dir.xz / (dir.y + 0.115);
             vec2 drift = vec2(uTime * 0.0072, uTime * 0.0026);
             vec2 lDirXZ = normalize((uDayFactor > 0.2 ? sunDir.xz : moonDir.xz) + vec2(0.0001));
             float thresh = mix(0.41, 0.29, uRainFactor);
             float hgCloud = hgPhase(cosSun, 0.65) * 0.85 + 0.22;
+            bool highAlt = dir.y > 0.08;
 
             vec3 cloudAcc = vec3(0.0);
             float transmittance = 1.0;
@@ -305,11 +320,11 @@ export class SkySystem {
               if (i >= steps) break;
               float sliceFrac = (float(i) + 0.5) / float(steps);
               float slabAlt = mix(0.32, 0.44, sliceFrac);
-              vec2 cUv = (dir.xz / (dir.y + 0.115)) * slabAlt;
+              vec2 cUv = baseCloudUv * slabAlt;
               // Vertical dome envelope: flat cloud base, billowy rounded tops!
               float shapeEnv = 1.0 - abs(sliceFrac - 0.42) * 0.55;
-              float baseN = (i == 0 || i == 2) ? fbmCloud(cUv * 1.15 + drift + vec2(sliceFrac * 0.08, -sliceFrac * 0.05))
-                                               : fbmCloudFast(cUv * 1.15 + drift + vec2(sliceFrac * 0.08, -sliceFrac * 0.05));
+              vec2 sampleP = cUv * 1.15 + drift + vec2(sliceFrac * 0.08, -sliceFrac * 0.05);
+              float baseN = (highAlt && (i == 0 || i == 2)) ? fbmCloud(sampleP) : fbmCloudFast(sampleP);
               float dSample = smoothstep(thresh, thresh + 0.24, baseN * shapeEnv);
               if (dSample > 0.005) {
                 // Sun-direction optical thickness march for real 3D volumetric cloud self-shadowing
@@ -322,7 +337,7 @@ export class SkySystem {
                 // Dramatic golden-apricot silver lining around sun & cyan rim around crescent moon
                 float silver = hgCloud * (1.0 - dSample * 0.45) * sunVisible;
                 sampleCol += uSunColor * (0.48 + 0.92 * uSunsetFactor) * silver * 0.85;
-                sampleCol += vec3(0.45, 0.75, 1.18) * pow(moonDot, 6.0) * (1.0 - dSample * 0.4) * moonVisible * 0.75;
+                sampleCol += vec3(0.45, 0.75, 1.18) * md6 * (1.0 - dSample * 0.4) * moonVisible * 0.75;
 
                 float stepAlpha = dSample * (0.58 / float(steps)) * 2.2;
                 cloudAcc += transmittance * sampleCol * stepAlpha;
@@ -683,15 +698,17 @@ export class SkySystem {
     this.stars.visible = starAlpha > 0.01;
     if (this.stars.visible) this.stars.rotation.y += dt * 0.004;
 
-    // Rain animation
+    // Rain animation (direct Float32Array indexing — zero getY/setY call overhead!)
     this.rainPoints.visible = isRain;
     if (isRain) {
       this.rainPoints.position.set(playerPos.x, playerPos.y - 4, playerPos.z);
       const pos = this.rainPoints.geometry.attributes.position;
-      for (let i = 0; i < pos.count; i++) {
-        let ry = pos.getY(i) - dt * 24;
+      const arr = pos.array;
+      const fall = dt * 24;
+      for (let i = 1; i < arr.length; i += 3) {
+        let ry = arr[i] - fall;
         if (ry < 0) ry += 26;
-        pos.setY(i, ry);
+        arr[i] = ry;
       }
       pos.needsUpdate = true;
     }

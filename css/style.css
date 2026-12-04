@@ -5577,6 +5577,570 @@ body.mc-theme .join-world-window .mc-window-header {
   100% { transform: translate(-50%, -14px) scale(0.96); opacity: 0; }
 }
 
+/* =====================================================================
+   CHUNKY LOW-POLY 8x8 PIXEL-ART UI AESTHETIC
+   (Crisp Stepped Block Bevels, Pixel-Art XP/Hotbar/Hunger/Buttons & Ultra-Readable Text!)
+   ===================================================================== */
+
+/* Pause Actions Exact Layout: Row 1 MP+SaveQuit | Row 2 Switch Mode (full width) | Row 3 Resume + Teleport to Spawn */
+.pause-actions {
+  display: grid !important;
+  grid-template-columns: 1fr 1fr !important;
+  gap: 8px !important;
+}
+
+.pause-actions .mp-world-btn {
+  grid-column: auto !important;
+}
+
+.pause-actions .full-span {
+  grid-column: 1 / -1 !important;
+}
+
+/* Top-Right Minimap Moved Cleanly Up to the Top Corner */
+.hud-top-right {
+  align-items: flex-end !important;
+  justify-content: flex-start !important;
+  gap: 0 !important;
+}
+
+#minimap-wrap,
+body.mc-theme #minimap-wrap {
+  margin-top: 0 !important;
+  border-radius: 0 !important;
+  border: 3px solid #090b0f !important;
+  background: #1c222b !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.22),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.55),
+    4px 4px 0 rgba(0, 0, 0, 0.55) !important;
+}
+
+#minimap-canvas {
+  border-radius: 0 !important;
+  image-rendering: pixelated;
+}
+
+.mm-n,
+.mm-label {
+  border-radius: 0 !important;
+  border: 2px solid #090b0f;
+  background: #141820 !important;
+  color: #f8fafc !important;
+  text-shadow: 1px 1px 0 #000 !important;
+  font-weight: 900 !important;
+}
+
+/* Shared Low-Poly 8x8 Pixel-Art Surface & Crisp Readable Typography on Menus & Modals */
+.mc-window,
+body.mc-theme .mc-window,
+.title-avatar-card,
+.saved-worlds-box,
+.title-settings-panel,
+.guide-card,
+.settings-list,
+.pause-mp-panel,
+.world-row {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: #2c313b !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.03) 0% 25%, rgba(0, 0, 0, 0.05) 0% 50%) !important;
+  background-size: 16px 16px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.16),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.52),
+    6px 6px 0 rgba(0, 0, 0, 0.52) !important;
+  color: #f4f7fb;
+}
+
+.mc-window-header,
+body.mc-theme .mc-window-header,
+.java-sub-header {
+  border-radius: 0 !important;
+  background-color: #3b4250 !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.04) 0% 25%, rgba(0, 0, 0, 0.06) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  border-bottom: 3px solid #0a0c10 !important;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.42) !important;
+  color: #ffffff !important;
+  text-shadow: 2px 2px 0 #0a0c10 !important;
+  letter-spacing: 0.4px;
+}
+
+/* Keep Classic Minecraft Light-Stone Inventory / Chest / Furnace / Crafting Modals Pixel-Sharp! */
+.mc-classic-window,
+body.mc-theme .mc-classic-window {
+  background-color: #c6c6c6 !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.06) 0% 25%, rgba(0, 0, 0, 0.04) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  border: 3px solid #0a0c10 !important;
+  box-shadow:
+    inset 4px 4px 0 #ffffff,
+    inset -4px -4px 0 #555555,
+    6px 6px 0 rgba(0, 0, 0, 0.58) !important;
+  color: #202020 !important;
+}
+
+.settings-list {
+  background-color: #212630 !important;
+  padding: 12px !important;
+}
+
+.setting-row label,
+.cw-input-label,
+.sp-list-top h3,
+.guide-card h4 {
+  color: #ffffff !important;
+  font-weight: 800 !important;
+  text-shadow: 1px 1px 0 #0a0c10 !important;
+}
+
+.setting-row select,
+.cw-mc-input,
+.join-code-input,
+input[type="text"],
+input[type="search"] {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: #161a22 !important;
+  color: #f8fafc !important;
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.72),
+    inset -2px -2px 0 rgba(255, 255, 255, 0.14) !important;
+}
+
+.setting-row input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  accent-color: #56c92c;
+  cursor: pointer;
+}
+
+/* Chunky Low-Poly Pixel-Art Buttons (Menus, Modals, Title Screen, Chips — Ultra-Readable Text!) */
+.mc-stone-btn,
+.mc-btn,
+body.mc-theme .mc-stone-btn,
+body.mc-theme .mc-btn,
+.cmd-chip,
+.close-modal-btn {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: #6b717c !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.07) 0% 25%, rgba(0, 0, 0, 0.08) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.36),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.48),
+    3px 3px 0 rgba(0, 0, 0, 0.45) !important;
+  color: #ffffff !important;
+  font-weight: 900 !important;
+  text-shadow: 2px 2px 0 #0a0c10 !important;
+  letter-spacing: 0.3px;
+  transition: transform 0.06s steps(2), filter 0.08s !important;
+}
+
+.mc-stone-btn:hover,
+.mc-btn:hover,
+body.mc-theme .mc-stone-btn:hover,
+body.mc-theme .mc-btn:hover,
+.cmd-chip:hover {
+  filter: brightness(1.1);
+  border-color: #ffffff !important;
+}
+
+.mc-stone-btn:active,
+.mc-btn:active,
+body.mc-theme .mc-stone-btn:active,
+body.mc-theme .mc-btn:active {
+  transform: translate(2px, 2px) !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.5),
+    inset -2px -2px 0 rgba(255, 255, 255, 0.2),
+    1px 1px 0 rgba(0, 0, 0, 0.45) !important;
+}
+
+.mc-stone-btn.primary,
+.mc-btn.primary,
+body.mc-theme .mc-stone-btn.primary,
+body.mc-theme .mc-btn.primary {
+  background-color: #469c24 !important;
+  box-shadow:
+    inset 3px 3px 0 #8bf252,
+    inset -3px -3px 0 #265912,
+    3px 3px 0 rgba(0, 0, 0, 0.5) !important;
+  color: #ffffff !important;
+}
+
+.mc-stone-btn.danger,
+.mc-btn.danger,
+body.mc-theme .mc-stone-btn.danger,
+body.mc-theme .mc-btn.danger {
+  background-color: #b8322c !important;
+  box-shadow:
+    inset 3px 3px 0 #f27872,
+    inset -3px -3px 0 #6b1714,
+    3px 3px 0 rgba(0, 0, 0, 0.5) !important;
+  color: #ffffff !important;
+}
+
+.mp-world-btn,
+body.mc-theme .mp-world-btn {
+  background-color: #2b6ad4 !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.08) 0% 25%, rgba(0, 0, 0, 0.08) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  box-shadow:
+    inset 3px 3px 0 #78b2ff,
+    inset -3px -3px 0 #163a7d,
+    3px 3px 0 rgba(0, 0, 0, 0.5) !important;
+  color: #ffffff !important;
+}
+
+/* Chunky Pixel-Art Top HUD Buttons & Coordinate/Info Bar */
+.hud-icon-btn,
+body.mc-theme .hud-icon-btn {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: #545b68 !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.08) 0% 25%, rgba(0, 0, 0, 0.08) 0% 50%) !important;
+  background-size: 10px 10px !important;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.35),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.52),
+    3px 3px 0 rgba(0, 0, 0, 0.48) !important;
+}
+
+.hud-icon-btn:active,
+body.mc-theme .hud-icon-btn:active {
+  transform: translate(2px, 2px) !important;
+}
+
+.hud-info-pill,
+body.mc-theme .hud-info-pill,
+.hud-mp-pill {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: rgba(24, 28, 36, 0.9) !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.04) 0% 25%, rgba(0, 0, 0, 0.05) 0% 50%) !important;
+  background-size: 10px 10px !important;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.18),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.55),
+    3px 3px 0 rgba(0, 0, 0, 0.45) !important;
+  color: #f8fafc !important;
+  font-weight: 800 !important;
+  text-shadow: 1px 1px 0 #000 !important;
+}
+
+/* Chunky Low-Poly Pixel-Art Health, Hunger & Armor Bars */
+#survival-bars,
+body.mc-theme #survival-bars {
+  width: min(468px, 92vw);
+  gap: 5px !important;
+}
+
+.stat-bar,
+body.mc-theme .stat-bar {
+  gap: 2px !important;
+  padding: 2px 4px;
+  background: rgba(14, 16, 22, 0.52);
+  border: 2px solid #090b0f;
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.45),
+    inset -2px -2px 0 rgba(255, 255, 255, 0.1);
+}
+
+.stat-bar:empty {
+  display: none !important;
+}
+
+.hud-px-icon,
+body.mc-theme .hud-px-icon {
+  image-rendering: pixelated !important;
+  width: 18px !important;
+  height: 18px !important;
+  margin: 0 !important;
+  filter: drop-shadow(2px 2px 0 #090a0d) !important;
+}
+
+body.large-ui .hud-px-icon,
+body.mc-theme.large-ui .hud-px-icon {
+  width: 20px !important;
+  height: 20px !important;
+}
+
+/* Chunky Low-Poly Pixel-Art Segmented Experience Bar */
+#xp-bar-wrap,
+body.mc-theme #xp-bar-wrap {
+  height: 14px !important;
+  margin-top: 4px !important;
+  border-radius: 0 !important;
+  border: 3px solid #090a0d !important;
+  background-color: #1a2414 !important;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 21px,
+      rgba(9, 10, 13, 0.82) 21px 24px
+    ),
+    linear-gradient(180deg, #131b0e 0 4px, #202d18 4px 100%) !important;
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.7),
+    inset -2px -2px 0 rgba(120, 210, 80, 0.14),
+    3px 3px 0 rgba(0, 0, 0, 0.5) !important;
+  overflow: visible !important;
+  position: relative;
+}
+
+#xp-bar-fill,
+body.mc-theme #xp-bar-fill {
+  height: 100% !important;
+  border-radius: 0 !important;
+  background-color: #62d920 !important;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      transparent 0 21px,
+      rgba(12, 34, 6, 0.65) 21px 24px
+    ),
+    linear-gradient(
+      180deg,
+      #d4ff6b 0 3px,
+      #78f028 3px 6px,
+      #3da814 6px 100%
+    ) !important;
+  box-shadow: inset 0 -2px 0 #266b0b !important;
+}
+
+#xp-level,
+body.mc-theme #xp-level {
+  top: -17px !important;
+  font-size: 16px !important;
+  font-weight: 900 !important;
+  color: #a3ff3b !important;
+  text-shadow:
+    2px 0 0 #090a0d, -2px 0 0 #090a0d,
+    0 2px 0 #090a0d, 0 -2px 0 #090a0d,
+    2px 2px 0 #090a0d, -2px -2px 0 #090a0d !important;
+}
+
+/* Chunky Low-Poly Pixel-Art Hotbar Housing & Slots (Centered Inventory Button, Zero Overlap!) */
+#hotbar-row,
+body.mc-theme #hotbar-row {
+  display: flex !important;
+  align-items: stretch !important;
+  justify-content: center !important;
+  gap: 8px !important;
+  background: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  padding: 0 !important;
+  margin: 0 auto !important;
+}
+
+#hotbar-slots,
+body.mc-theme #hotbar-slots {
+  gap: 2px !important;
+  padding: 4px !important;
+  border-radius: 0 !important;
+  border: 3px solid #090a0d !important;
+  background-color: #363a42 !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0% 25%, rgba(0, 0, 0, 0.07) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.28),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.58),
+    5px 5px 0 rgba(0, 0, 0, 0.52) !important;
+}
+
+.hotbar-slot,
+body.mc-theme .hotbar-slot {
+  border-radius: 0 !important;
+  border: 3px solid #181a20 !important;
+  background-color: #24272e !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.03) 0% 25%, rgba(0, 0, 0, 0.05) 0% 50%) !important;
+  background-size: 8px 8px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(8, 9, 12, 0.78),
+    inset -3px -3px 0 rgba(168, 174, 188, 0.28) !important;
+}
+
+.hotbar-slot.selected,
+body.mc-theme .hotbar-slot.selected {
+  z-index: 4;
+  border: 3px solid #ffffff !important;
+  background-color: #464e5e !important;
+  box-shadow:
+    inset 3px 3px 0 #ffe066,
+    inset -3px -3px 0 #d99b18,
+    0 0 0 2px #090a0d !important;
+}
+
+.hotbar-slot.inv-btn,
+body.mc-theme .hotbar-slot.inv-btn {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  align-self: stretch !important;
+  height: auto !important;
+  min-width: 54px;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 3px solid #090a0d !important;
+  background-color: #6b717c !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.08) 0% 25%, rgba(0, 0, 0, 0.08) 0% 50%) !important;
+  background-size: 10px 10px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.4),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.52),
+    5px 5px 0 rgba(0, 0, 0, 0.52) !important;
+}
+
+.hotbar-slot.inv-btn img {
+  display: block;
+  margin: 0 auto !important;
+}
+
+/* Guarantee ZERO overlap between centered Hotbar + Inventory Button and Left/Right Thumb Controls at iPad Landscape widths! */
+@media (min-width: 960px) and (max-width: 1260px) {
+  .hotbar-slot,
+  body.large-ui .hotbar-slot {
+    width: clamp(38px, 3.85vw, 50px) !important;
+    height: clamp(38px, 3.85vw, 50px) !important;
+  }
+  .hotbar-slot.inv-btn,
+  body.large-ui .hotbar-slot.inv-btn {
+    width: clamp(46px, 4.4vw, 58px) !important;
+    min-width: 46px !important;
+    height: auto !important;
+  }
+  #survival-bars,
+  body.mc-theme #survival-bars,
+  body.large-ui #survival-bars {
+    width: clamp(390px, 42vw, 480px) !important;
+  }
+}
+
+.hotbar-slot .slot-count,
+.held-item-name {
+  color: #ffffff !important;
+  font-weight: 900 !important;
+  text-shadow: 2px 2px 0 #090a0d !important;
+}
+
+/* Chunky Low-Poly Pixel-Art Touch Action Buttons & Joystick */
+.touch-action-btn,
+body.mc-theme .touch-action-btn,
+.dpad-btn {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: rgba(86, 94, 108, 0.9) !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.07) 0% 25%, rgba(0, 0, 0, 0.08) 0% 50%) !important;
+  background-size: 10px 10px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.35),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.52),
+    4px 4px 0 rgba(0, 0, 0, 0.48) !important;
+  color: #ffffff !important;
+}
+
+.touch-action-btn .btn-lbl {
+  font-weight: 900 !important;
+  color: #ffffff !important;
+  text-shadow: 2px 2px 0 #090a0d !important;
+  letter-spacing: 0.5px;
+}
+
+.touch-action-btn.break-btn,
+body.mc-theme .touch-action-btn.break-btn {
+  background-color: rgba(176, 56, 48, 0.92) !important;
+  box-shadow:
+    inset 3px 3px 0 #f28a82,
+    inset -3px -3px 0 #6e1c16,
+    4px 4px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+.touch-action-btn.place-btn,
+body.mc-theme .touch-action-btn.place-btn {
+  background-color: rgba(64, 148, 42, 0.92) !important;
+  box-shadow:
+    inset 3px 3px 0 #99f272,
+    inset -3px -3px 0 #286116,
+    4px 4px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+.touch-action-btn.jump-btn,
+body.mc-theme .touch-action-btn.jump-btn {
+  background-color: rgba(48, 108, 196, 0.92) !important;
+  box-shadow:
+    inset 3px 3px 0 #8cc0ff,
+    inset -3px -3px 0 #1b4382,
+    4px 4px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+.touch-action-btn.fly-btn,
+body.mc-theme .touch-action-btn.fly-btn {
+  background-color: rgba(34, 134, 178, 0.92) !important;
+  box-shadow:
+    inset 3px 3px 0 #8ae6ff,
+    inset -3px -3px 0 #145473,
+    4px 4px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+.touch-action-btn.active,
+.touch-action-btn:active,
+body.mc-theme .touch-action-btn.active,
+body.mc-theme .touch-action-btn:active {
+  transform: translate(2px, 2px) !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.5),
+    inset -2px -2px 0 rgba(255, 255, 255, 0.22),
+    1px 1px 0 rgba(0, 0, 0, 0.45) !important;
+}
+
+#joystick-base,
+body.mc-theme #joystick-base {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: rgba(40, 44, 54, 0.78) !important;
+  background-image:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0% 25%, rgba(0, 0, 0, 0.07) 0% 50%) !important;
+  background-size: 12px 12px !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.58),
+    inset -3px -3px 0 rgba(255, 255, 255, 0.2),
+    4px 4px 0 rgba(0, 0, 0, 0.45) !important;
+}
+
+#joystick-knob,
+body.mc-theme #joystick-knob {
+  border-radius: 0 !important;
+  border: 3px solid #0a0c10 !important;
+  background-color: #7a8394 !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(255, 255, 255, 0.45),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.52),
+    2px 2px 0 rgba(0, 0, 0, 0.5) !important;
+}
+
+#joystick-sprint-ring {
+  border-radius: 0 !important;
+}
+
+
 
 
 

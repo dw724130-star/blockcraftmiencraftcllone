@@ -1,25 +1,7 @@
 import * as THREE from 'three';
 import { ITEMS, isBlockSolid } from './blocks.js';
 
-// Biome Ambient Effects (Snow, Desert Dust, Forest Leaves/Fireflies, Plains Pollen, Mountain Wind)
-// + 3D Block-Break Voxel Burst Particles
-
-function createParticleSprite() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.35, 'rgba(255,255,255,0.75)');
-  g.addColorStop(0.75, 'rgba(255,255,255,0.18)');
-  g.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 32, 32);
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
+// 3D Block-Break Voxel Burst Particles & Explosion VFX
 
 export class EffectsManager {
   constructor(scene, textures = null) {
@@ -28,33 +10,7 @@ export class EffectsManager {
     this.enabled = true;
     this.currentBiome = 'Plains';
 
-    // 1. Biome Ambient Particle Cloud (soft glowing sprites — no harsh squares!)
-    this.ambientCount = 160;
-    const pos = new Float32Array(this.ambientCount * 3);
-    this.ambientVel = new Float32Array(this.ambientCount * 3);
-    for (let i = 0; i < this.ambientCount; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 32;
-      pos[i * 3 + 1] = Math.random() * 16 - 4;
-      pos[i * 3 + 2] = (Math.random() - 0.5) * 32;
-      this.ambientVel[i * 3] = (Math.random() - 0.5) * 1.2;
-      this.ambientVel[i * 3 + 1] = -0.5 - Math.random() * 1.2;
-      this.ambientVel[i * 3 + 2] = (Math.random() - 0.5) * 1.2;
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.ambientMat = new THREE.PointsMaterial({
-      color: 0xffffff,
-      map: createParticleSprite(),
-      size: 0.34,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false
-    });
-    this.ambientPoints = new THREE.Points(geo, this.ambientMat);
-    this.scene.add(this.ambientPoints);
-
-    // 2. Pixel-Art Block Break & Mining Chip Particles (cached UV crumb geometries!)
+    // 1. Pixel-Art Block Break & Mining Chip Particles (cached UV crumb geometries!)
     this.bursts = [];
     this.cubeGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
     this.crumbGeoCache = {};
@@ -83,11 +39,66 @@ export class EffectsManager {
       : new THREE.MeshLambertMaterial({ color: 0xd93829 });
     this.sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd54f });
     this.fireMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a });
+    // Reusable particle mesh & smoke material pools (zero GC & zero WebGL shader-churn on block breaks/fires/explosions!)
+    this._burstMeshPool = [];
+    this._smokePool = [];
+    this._lastAmbientKey = '';
+  }
+
+  _acquireBurstMesh(geo, mat) {
+    let m;
+    if (this._burstMeshPool.length > 0) {
+      m = this._burstMeshPool.pop();
+      m.geometry = geo;
+      m.material = mat;
+      m.rotation.set(0, 0, 0);
+      m.scale.setScalar(1);
+      m.visible = true;
+    } else {
+      m = new THREE.Mesh(geo, mat);
+      this.burstGroup.add(m);
+    }
+    return m;
+  }
+
+  _releaseBurstMesh(m) {
+    m.visible = false;
+    if (this._burstMeshPool.length < 128) {
+      this._burstMeshPool.push(m);
+    } else {
+      this.burstGroup.remove(m);
+    }
+  }
+
+  _acquireSmoke(colorHex, opacity) {
+    let entry;
+    if (this._smokePool.length > 0) {
+      entry = this._smokePool.pop();
+      entry.mat.color.setHex(colorHex);
+      entry.mat.opacity = opacity;
+      entry.mesh.rotation.set(0, 0, 0);
+      entry.mesh.visible = true;
+    } else {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity, depthWrite: false });
+      const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      this.burstGroup.add(mesh);
+      entry = { mesh, mat };
+    }
+    return entry;
+  }
+
+  _releaseSmoke(s) {
+    s.mesh.visible = false;
+    if (this._smokePool.length < 64) {
+      this._smokePool.push({ mesh: s.mesh, mat: s.mat });
+    } else {
+      this.burstGroup.remove(s.mesh);
+      s.mat.dispose();
+    }
   }
 
   setEnabled(val) {
     this.enabled = val;
-    this.ambientPoints.visible = val;
   }
 
   makeCrumbGeometry(blockDef) {
@@ -125,13 +136,12 @@ export class EffectsManager {
 
     for (let i = 0; i < 10; i++) {
       const geo = useAtlas ? this.makeCrumbGeometry(blockDefOrColor) : this.cubeGeo;
-      const m = new THREE.Mesh(geo, useAtlas ? this.atlasMat : fallbackMat);
+      const m = this._acquireBurstMesh(geo, useAtlas ? this.atlasMat : fallbackMat);
       m.position.set(
         x + 0.15 + Math.random() * 0.7,
         y + 0.15 + Math.random() * 0.7,
         z + 0.15 + Math.random() * 0.7
       );
-      this.burstGroup.add(m);
       this.bursts.push({
         mesh: m,
         vx: (Math.random() - 0.5) * 4.8,
@@ -147,14 +157,13 @@ export class EffectsManager {
     if (!this.enabled || !this.atlasMat || !blockDef || this.bursts.length > 48) return;
     for (let i = 0; i < 2; i++) {
       const geo = this.makeCrumbGeometry(blockDef);
-      const m = new THREE.Mesh(geo, this.atlasMat);
+      const m = this._acquireBurstMesh(geo, this.atlasMat);
       m.position.set(
         x + 0.5 + nx * 0.54 + (nx === 0 ? (Math.random() - 0.5) * 0.6 : 0),
         y + 0.5 + ny * 0.54 + (ny === 0 ? (Math.random() - 0.5) * 0.6 : 0),
         z + 0.5 + nz * 0.54 + (nz === 0 ? (Math.random() - 0.5) * 0.6 : 0)
       );
       m.scale.setScalar(0.75);
-      this.burstGroup.add(m);
       this.bursts.push({
         mesh: m,
         vx: nx * (1.2 + Math.random() * 1.4) + (Math.random() - 0.5) * 2.2,
@@ -192,14 +201,13 @@ export class EffectsManager {
     const baseZ = eyePos.z + lookDir.z * 0.42;
 
     for (let i = 0; i < 4; i++) {
-      const m = new THREE.Mesh(this.cubeGeo, mat);
+      const m = this._acquireBurstMesh(this.cubeGeo, mat);
       m.position.set(
         baseX + (Math.random() - 0.5) * 0.12,
         baseY + (Math.random() - 0.5) * 0.08,
         baseZ + (Math.random() - 0.5) * 0.12
       );
       m.scale.setScalar(0.32 + Math.random() * 0.18);
-      this.burstGroup.add(m);
       this.bursts.push({
         mesh: m,
         vx: lookDir.x * (0.9 + Math.random() * 0.8) + (Math.random() - 0.5) * 1.4,
@@ -214,14 +222,13 @@ export class EffectsManager {
   spawnFireEmber(x, y, z) {
     if (!this.enabled || this.bursts.length > 90) return;
     // Glowing hot orange-gold ember spark
-    const ember = new THREE.Mesh(this.sparkGeo, Math.random() < 0.55 ? this.sparkMat : this.fireMat);
+    const ember = this._acquireBurstMesh(this.sparkGeo, Math.random() < 0.55 ? this.sparkMat : this.fireMat);
     ember.position.set(
       x + 0.15 + Math.random() * 0.7,
       y + 0.5 + Math.random() * 0.6,
       z + 0.15 + Math.random() * 0.7
     );
     ember.scale.setScalar(0.32 + Math.random() * 0.25);
-    this.burstGroup.add(ember);
     this.bursts.push({
       mesh: ember,
       vx: (Math.random() - 0.5) * 0.85,
@@ -230,13 +237,12 @@ export class EffectsManager {
       life: 0.55 + Math.random() * 0.55,
       noGravity: true
     });
-    // Occasional soft dark smoke wisp
+    // Occasional soft dark smoke wisp (pooled!)
     if (Math.random() < 0.45 && this.smokePuffs.length < 48) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0x3b3838, transparent: true, opacity: 0.45, depthWrite: false });
-      const sm = new THREE.Mesh(this.smokeGeo, mat);
+      const { mesh: sm, mat } = this._acquireSmoke(0x3b3838, 0.45);
       sm.position.set(x + 0.2 + Math.random() * 0.6, y + 0.95, z + 0.2 + Math.random() * 0.6);
-      sm.scale.setScalar(0.42 + Math.random() * 0.35);
-      this.burstGroup.add(sm);
+      const startScale = 0.42 + Math.random() * 0.35;
+      sm.scale.setScalar(startScale);
       this.smokePuffs.push({
         mesh: sm,
         mat,
@@ -244,7 +250,8 @@ export class EffectsManager {
         vy: 1.15 + Math.random() * 0.65,
         vz: (Math.random() - 0.5) * 0.45,
         age: 0,
-        maxAge: 0.95 + Math.random() * 0.7
+        maxAge: 0.95 + Math.random() * 0.7,
+        startScale
       });
     }
   }
@@ -254,14 +261,13 @@ export class EffectsManager {
     if (!this.enabled || this.bursts.length > 84) return;
     const count = intensity > 0.65 ? 3 : 2;
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(this.sparkGeo, Math.random() < 0.55 ? this.tntWhiteMat : this.sparkMat);
+      const m = this._acquireBurstMesh(this.sparkGeo, Math.random() < 0.55 ? this.tntWhiteMat : this.sparkMat);
       m.position.set(
         x + (Math.random() - 0.5) * 0.72,
         y + 0.5 + Math.random() * 1.15,
         z + (Math.random() - 0.5) * 0.72
       );
       m.scale.setScalar(0.45 + intensity * 0.45);
-      this.burstGroup.add(m);
       this.bursts.push({
         mesh: m,
         vx: (Math.random() - 0.5) * (1.8 + intensity * 2.5),
@@ -357,17 +363,12 @@ export class EffectsManager {
       age: 0, maxAge: 0.52, radius
     });
 
-    // 2. Billowing 3D volumetric smoke clouds rising from the crater!
+    // 2. Billowing 3D volumetric smoke clouds rising from the crater (pooled!)
     const smokeCount = 24;
     for (let i = 0; i < smokeCount; i++) {
-      const shade = 0.22 + Math.random() * 0.45;
-      const sMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(shade, shade * 0.98, shade * 0.95),
-        transparent: true,
-        opacity: 0.86,
-        depthWrite: false
-      });
-      const sm = new THREE.Mesh(this.smokeGeo, sMat);
+      const shade = Math.round((0.22 + Math.random() * 0.45) * 255);
+      const sHex = (shade << 16) | (Math.round(shade * 0.98) << 8) | Math.round(shade * 0.95);
+      const { mesh: sm, mat: sMat } = this._acquireSmoke(sHex, 0.86);
       const ang = Math.random() * Math.PI * 2;
       const spd = 1.4 + Math.random() * (radius * 1.45);
       sm.position.set(
@@ -377,7 +378,6 @@ export class EffectsManager {
       );
       const startScale = 0.8 + Math.random() * 1.1;
       sm.scale.setScalar(startScale);
-      this.burstGroup.add(sm);
       this.smokePuffs.push({
         mesh: sm, mat: sMat,
         vx: Math.cos(ang) * spd,
@@ -389,11 +389,10 @@ export class EffectsManager {
       });
     }
 
-    // 3. Fiery flying sparks & glowing embers!
+    // 3. Fiery flying sparks & glowing embers (pooled!)
     for (let i = 0; i < 18; i++) {
-      const m = new THREE.Mesh(this.sparkGeo, i % 2 === 0 ? this.sparkMat : this.fireMat);
+      const m = this._acquireBurstMesh(this.sparkGeo, i % 2 === 0 ? this.sparkMat : this.fireMat);
       m.position.set(x, y + 0.2, z);
-      this.burstGroup.add(m);
       const ang = Math.random() * Math.PI * 2;
       const spd = 4.5 + Math.random() * 8.5;
       this.bursts.push({
@@ -443,10 +442,9 @@ export class EffectsManager {
       t.sparkCd -= dt;
       if (t.sparkCd <= 0 && this.bursts.length < 70) {
         t.sparkCd = 0.09;
-        const sp = new THREE.Mesh(this.sparkGeo, this.sparkMat);
+        const sp = this._acquireBurstMesh(this.sparkGeo, this.sparkMat);
         sp.position.set(t.pos.x, t.pos.y + 0.55, t.pos.z);
         sp.scale.setScalar(0.55);
-        this.burstGroup.add(sp);
         this.bursts.push({
           mesh: sp,
           vx: (Math.random() - 0.5) * 1.4,
@@ -502,8 +500,7 @@ export class EffectsManager {
       s.age += dt;
       const p = s.age / s.maxAge;
       if (p >= 1) {
-        this.burstGroup.remove(s.mesh);
-        s.mat.dispose();
+        this._releaseSmoke(s);
         this.smokePuffs.splice(i, 1);
         continue;
       }
@@ -515,7 +512,7 @@ export class EffectsManager {
       s.mesh.position.z += s.vz * dt;
       s.mesh.rotation.x += dt * 1.2;
       s.mesh.rotation.y += dt * 1.5;
-      s.mesh.scale.setScalar(s.startScale * (1 + p * 1.8));
+      s.mesh.scale.setScalar((s.startScale || 0.6) * (1 + p * 1.8));
       s.mat.opacity = Math.max(0, (1 - p) * 0.82);
     }
 
@@ -524,7 +521,7 @@ export class EffectsManager {
       const p = this.bursts[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.burstGroup.remove(p.mesh);
+        this._releaseBurstMesh(p.mesh);
         this.bursts.splice(i, 1);
         continue;
       }
@@ -537,111 +534,17 @@ export class EffectsManager {
       const sc = Math.max(0.01, p.life * 1.6);
       p.mesh.scale.setScalar(sc);
     }
-
-    if (!this.enabled) {
-      this.ambientPoints.visible = false;
-      return;
-    }
-
-    this.ambientPoints.visible = true;
-    this.ambientPoints.position.set(playerPos.x, playerPos.y, playerPos.z);
-
-    // Style ambient particles per biome
-    let vxMult = 1, vyBase = -0.8, size = 0.22, color = 0xffffff, opacity = 0.65;
-
-    if (biome === 'Snowy Taiga' || (biome === 'Mountains' && playerPos.y > 118)) {
-      // Gentle falling snowflakes
-      color = 0xf2f8ff;
-      size = 0.28;
-      opacity = 0.85;
-      vyBase = -2.2;
-      vxMult = 1.4;
-    } else if (biome === 'Cherry Grove') {
-      // Drifting soft pink cherry blossom petals!
-      color = 0xffb3d1;
-      size = 0.26;
-      opacity = 0.85;
-      vyBase = -1.0;
-      vxMult = 2.0;
-    } else if (biome === 'Desert' || biome === 'Badlands' || biome === 'Savanna') {
-      // Blowing warm desert/red-canyon sand dust
-      color = biome === 'Badlands' ? 0xd97d4a : 0xe8d28e;
-      size = 0.24;
-      opacity = 0.55;
-      vyBase = -0.25;
-      vxMult = 5.5;
-    } else if (biome === 'Forest' || biome === 'Birch Forest' || biome === 'Jungle' || biome === 'Swamp') {
-      if (isNight || biome === 'Swamp') {
-        // Glowing golden-lime fireflies!
-        color = 0xd4ff59;
-        size = 0.26;
-        opacity = 0.92;
-        vyBase = 0.25;
-        vxMult = 0.8;
-      } else {
-        // Drifting forest / jungle leaves
-        color = biome === 'Birch Forest' ? 0x8cc947 : (biome === 'Jungle' ? 0x32b838 : 0x529932);
-        size = 0.22;
-        opacity = 0.72;
-        vyBase = -1.1;
-        vxMult = 1.5;
-      }
-    } else if (biome === 'Mountains') {
-      // Crisp wind mist
-      color = 0xdbeeff;
-      size = 0.24;
-      opacity = 0.45;
-      vyBase = -0.4;
-      vxMult = 3.8;
-    } else {
-      // Plains: soft sunlit pollen / fireflies at night
-      color = isNight ? 0xb8f2ff : 0xfff7c2;
-      size = 0.18;
-      opacity = isNight ? 0.6 : 0.45;
-      vyBase = 0.15;
-      vxMult = 1.0;
-    }
-
-    this.ambientMat.color.setHex(color);
-    this.ambientMat.size = size;
-    this.ambientMat.opacity = opacity;
-
-    const attr = this.ambientPoints.geometry.attributes.position;
-    const t = performance.now() * 0.001;
-    for (let i = 0; i < this.ambientCount; i++) {
-      let x = attr.getX(i);
-      let y = attr.getY(i);
-      let z = attr.getZ(i);
-
-      const swirl = Math.sin(t + i * 0.7) * 0.5;
-      x += (this.ambientVel[i * 3] * vxMult + swirl * 0.4) * dt;
-      y += (vyBase + Math.cos(t * 1.3 + i) * 0.35) * dt;
-      z += (this.ambientVel[i * 3 + 2] * vxMult + swirl * 0.3) * dt;
-
-      if (x > 15) x -= 30;
-      if (x < -15) x += 30;
-      if (z > 15) z -= 30;
-      if (z < -15) z += 30;
-      if (y < -5) y += 16;
-      if (y > 11) y -= 16;
-
-      attr.setXYZ(i, x, y, z);
-    }
-    attr.needsUpdate = true;
   }
 
   clear() {
-    for (const p of this.bursts) this.burstGroup.remove(p.mesh);
+    for (const p of this.bursts) this._releaseBurstMesh(p.mesh);
     for (const ex of this.explosions) {
       this.burstGroup.remove(ex.core, ex.outer, ex.ring);
       ex.coreMat.dispose();
       ex.outerMat.dispose();
       ex.ringMat.dispose();
     }
-    for (const s of this.smokePuffs) {
-      this.burstGroup.remove(s.mesh);
-      s.mat.dispose();
-    }
+    for (const s of this.smokePuffs) this._releaseSmoke(s);
     for (const t of this.primedTnts) this.burstGroup.remove(t.mesh);
     this.bursts = [];
     this.explosions = [];

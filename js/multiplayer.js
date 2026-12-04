@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { ITEMS, BLOCK, getBlockDef } from './blocks.js';
 import { createSteveModel, updateSteveArmor, updateSteveSkin, setSteveHurtFlash, updateHeldItemRig, createSteveFireGroup, createPlayerNametag, updatePlayerNametag } from './player.js';
-import { getSavedPlayerName, savePlayerName, getSavedPlayerSkin, savePlayerSkin } from './storage.js';
+import { getSavedPlayerName, savePlayerName, getSavedPlayerSkin, savePlayerSkin, getSavedPlayerUid, loadGuestWorldState, saveGuestWorldState } from './storage.js';
 
-export { getSavedPlayerName, savePlayerName, getSavedPlayerSkin, savePlayerSkin };
+export { getSavedPlayerName, savePlayerName, getSavedPlayerSkin, savePlayerSkin, getSavedPlayerUid };
 
 // Unambiguous uppercase room code alphabet (no 0/O/1/I confusion!)
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -125,7 +125,7 @@ const LARGE_TYPES = new Set(['welcome', 'chest']);
 
 // World-changing packets a guest receives while its world is still loading are queued and
 // replayed afterwards (previously dropped -> permanent desync for edits made during a join).
-const PRELOAD_QUEUE_TYPES = new Set(['blk', 'door', 'gate', 'stair', 'lad', 'fluid', 'tnt', 'boom', 'chest', 'time', 'dead', 'chat']);
+const PRELOAD_QUEUE_TYPES = new Set(['blk', 'blks', 'door', 'gate', 'stair', 'lad', 'fluid', 'tnt', 'boom', 'chest', 'time', 'dead', 'chat']);
 const PRELOAD_QUEUE_MAX = 20000;
 
 // Compact pose flag bitfield (replaces 8 separate JSON keys per packet).
@@ -184,9 +184,13 @@ export class MultiplayerManager {
     this.role = 'offline'; // 'offline' | 'host' | 'guest'
     this.roomCode = '';
     this.localId = 'p_' + Math.random().toString(36).slice(2, 9);
+    this.playerUid = getSavedPlayerUid();
+    this.hostWorldId = '';
     this.playerName = getSavedPlayerName();
     this.playerSkin = getSavedPlayerSkin();
     this.onlineMode = 'none'; // 'none' | 'online' | 'local'
+    this._guestStateSyncTimer = 0;
+    this._peerUidMap = new Map(); // session peerId -> persistent playerUid
 
     this.peer = null;
     this.hostConn = null;        // Guest -> Host PeerJS DataConnection
@@ -427,7 +431,14 @@ export class MultiplayerManager {
         report(`Downloading world... ${Math.round(frac * 100)}%`);
       };
 
-      const helloPkt = { t: 'hello', id: this.localId, name: this.playerName, sk: this.playerSkin, gz: HAS_COMPRESSION ? 1 : 0 };
+      const helloPkt = {
+        t: 'hello',
+        id: this.localId,
+        uid: this.playerUid,
+        name: this.playerName,
+        sk: this.playerSkin,
+        gz: HAS_COMPRESSION ? 1 : 0
+      };
 
       // 1. Try instant local BroadcastChannel first (with retry pulse every 500ms while waiting!)
       this._setupBroadcastChannel(code);
@@ -524,11 +535,62 @@ export class MultiplayerManager {
     } catch {}
   }
 
+  // Builds a compact, persistent player state snapshot (exact position + rotation + stats + full inventory/armor/offhand!)
+  _captureLocalGuestState() {
+    const g = this.game;
+    if (!g || !g.player || !g.inventory || !g.running) return null;
+    const p = g.player;
+    return {
+      x: r2(p.pos.x),
+      y: r2(p.pos.y),
+      z: r2(p.pos.z),
+      sx: r2(p.spawnPos.x),
+      sy: r2(p.spawnPos.y),
+      sz: r2(p.spawnPos.z),
+      yaw: r2(p.yaw),
+      pitch: r2(p.pitch),
+      hp: p.hp,
+      hunger: p.hunger,
+      xp: p.xp,
+      level: p.level,
+      flying: Boolean(p.flying),
+      inv: g.inventory.serialize(),
+      ts: Date.now()
+    };
+  }
+
+  saveAndSyncGuestState(forceSend = false) {
+    if (this.role !== 'guest' || !this._worldReady) return null;
+    const st = this._captureLocalGuestState();
+    if (!st) return null;
+    // Delta-only sync: skip localStorage writes & network pstate packets when nothing changed!
+    const sig = `${st.x},${st.y},${st.z}|${st.flying ? 1 : 0}|${st.hp}|${st.hunger}|${st.xp}|${st.level}|${JSON.stringify(st.inv)}`;
+    if (!forceSend && sig === this._lastGuestStateSig) return st;
+    this._lastGuestStateSig = sig;
+    const wid = this.hostWorldId || this.game?.worldMeta?.hostWorldId || '';
+    if (wid) saveGuestWorldState(wid, st, this.playerUid);
+    if (forceSend || this.hostConn?.open || this.bc) {
+      this._sendToHost({ t: 'pstate', id: this.localId, uid: this.playerUid, st });
+    }
+    return st;
+  }
+
+  _recordGuestStateOnHost(uid, statePatch, peerId = null) {
+    if (this.role !== 'host' || !uid || !this.game?.worldMeta) return;
+    if (!this.game.worldMeta.guestStates || typeof this.game.worldMeta.guestStates !== 'object') {
+      this.game.worldMeta.guestStates = {};
+    }
+    const prev = this.game.worldMeta.guestStates[uid] || {};
+    this.game.worldMeta.guestStates[uid] = { ...prev, ...statePatch, ts: statePatch.ts || Date.now() };
+    if (peerId) this._peerUidMap.set(peerId, uid);
+  }
+
   disconnect(silent = false) {
     if (this.role === 'host') {
       this._broadcastRaw({ t: 'host_bye' });
     } else if (this.role === 'guest') {
-      this._sendToHost({ t: 'bye', id: this.localId });
+      const finalState = this.saveAndSyncGuestState(false);
+      this._sendToHost({ t: 'bye', id: this.localId, uid: this.playerUid, st: finalState });
     }
 
     for (const conn of this.connections.values()) {
@@ -549,6 +611,7 @@ export class MultiplayerManager {
       this.bc = null;
     }
     this.bcPeers.clear();
+    this._peerUidMap.clear();
     this.clearRemotePlayers();
     this._pendingWelcome = null;
     this._onChunkProgress = null;
@@ -556,6 +619,7 @@ export class MultiplayerManager {
     const wasActive = this.isActive();
     this.role = 'offline';
     this.roomCode = '';
+    this.hostWorldId = '';
     this.onlineMode = 'none';
     this._worldReady = false;
     if (wasActive && !silent && this.game?.ui) {
@@ -601,7 +665,27 @@ export class MultiplayerManager {
   }
 
   // --- WORLD SNAPSHOT BUILDER (HOST) ---
-  _buildWorldSnapshot() {
+  _getTrueWorldSpawn() {
+    const g = this.game;
+    const m = g.worldMeta || {};
+    const w = g.world;
+    if (m.worldSpawn && Number.isFinite(m.worldSpawn.x) && Number.isFinite(m.worldSpawn.z)) {
+      const wy = Number.isFinite(m.worldSpawn.y)
+        ? m.worldSpawn.y
+        : (w ? w.getSurfaceY(m.worldSpawn.x, m.worldSpawn.z) + 0.25 : 48);
+      return { x: r2(m.worldSpawn.x), y: r2(wy), z: r2(m.worldSpawn.z) };
+    }
+    if (w) {
+      const safe = w.findSafeSpawn(0.5, 0.5);
+      const sy = w.getSurfaceY(safe.x, safe.z) + 0.25;
+      const out = { x: r2(safe.x), y: r2(sy), z: r2(safe.z) };
+      m.worldSpawn = out;
+      return out;
+    }
+    return { x: 0.5, y: 48, z: 0.5 };
+  }
+
+  _buildWorldSnapshot(guestUid = null) {
     const g = this.game;
     const w = g.world;
     const m = g.worldMeta || {};
@@ -624,8 +708,28 @@ export class MultiplayerManager {
       mb[i++] = v;
     }
 
+    // First-time joiners ALWAYS spawn at the world's true spawn point (NEVER near the host!)
+    const worldSpawn = this._getTrueWorldSpawn();
+    const guestState = (guestUid && m.guestStates && m.guestStates[guestUid])
+      ? m.guestStates[guestUid]
+      : null;
+
+    // Only sync player-modified or interacted tile entities in 'welcome' (guests deterministically generate all world-gen village/city doors, stairs & ladders from the seed -> 85-95% smaller join payload!)
+    const modSet = w.modifiedBlocks;
+    const filtDoors = [];
+    for (const [k, v] of w.doorStates) if (modSet.has(k) || (v && v.open)) filtDoors.push([k, v]);
+    const filtGates = [];
+    for (const [k, v] of w.gateStates) if (modSet.has(k) || (v && v.open)) filtGates.push([k, v]);
+    const filtLadders = [];
+    for (const [k, v] of w.ladderStates) if (modSet.has(k)) filtLadders.push([k, v]);
+    const filtWL = [];
+    for (const k of w.waterloggedLadders) if (modSet.has(k)) filtWL.push(k);
+    const filtStairs = [];
+    for (const [k, v] of w.stairStates) if (modSet.has(k)) filtStairs.push([k, v]);
+
     return {
       t: 'welcome',
+      worldId: m.id || ('w_' + String(m.seed ?? '0')),
       hostId: this.localId,
       hostName: this.playerName,
       meta: {
@@ -643,13 +747,15 @@ export class MultiplayerManager {
       time: g.sky ? g.sky.time : 0.31,
       dayCount: g.sky ? g.sky.dayCount : 1,
       weather: g.sky ? g.sky.weather : 'clear',
-      spawn: p ? { x: r2(p.pos.x + 1.5), y: r2(p.pos.y + 0.5), z: r2(p.pos.z + 1.5) } : { x: 0.5, y: 48, z: 0.5 },
+      worldSpawn,
+      spawn: worldSpawn,
+      guestState,
       mb,
-      doorStates: Array.from(w.doorStates.entries()),
-      gateStates: Array.from(w.gateStates.entries()),
-      ladderStates: Array.from(w.ladderStates.entries()),
-      waterloggedLadders: Array.from(w.waterloggedLadders),
-      stairStates: Array.from(w.stairStates.entries()),
+      doorStates: filtDoors,
+      gateStates: filtGates,
+      ladderStates: filtLadders,
+      waterloggedLadders: filtWL,
+      stairStates: filtStairs,
       chests: Array.from(w.chests.entries()),
       furnaces: Array.from(w.furnaces.entries()),
       players
@@ -846,7 +952,36 @@ export class MultiplayerManager {
     if (box.length === 0) return;
     this._outbox = [];
     if (!this.isActive()) return;
-    this._sendNow(box.length === 1 ? box[0] : { t: 'bun', id: this.localId, m: box });
+    if (box.length === 1) {
+      this._sendNow(box[0]);
+      return;
+    }
+    // Coalesce & deduplicate block updates into a compact flat numeric array [x,y,z,b, ...] (4x smaller & faster during explosions/water flow!)
+    const blkMap = new Map();
+    const others = [];
+    for (let i = 0; i < box.length; i++) {
+      const m = box[i];
+      if (m.t === 'blk') {
+        blkMap.set(`${m.x},${m.y},${m.z}`, m);
+      } else {
+        others.push(m);
+      }
+    }
+    if (blkMap.size === 1) {
+      for (const m of blkMap.values()) others.push(m);
+    } else if (blkMap.size > 1) {
+      const d = new Array(blkMap.size * 4);
+      let j = 0;
+      for (const m of blkMap.values()) {
+        d[j++] = m.x;
+        d[j++] = m.y;
+        d[j++] = m.z;
+        d[j++] = m.b;
+      }
+      others.push({ t: 'blks', id: this.localId, d });
+    }
+    if (others.length === 1) this._sendNow(others[0]);
+    else if (others.length > 1) this._sendNow({ t: 'bun', id: this.localId, m: others });
   }
 
   // --- PUBLIC GAME ACTION BROADCASTERS ---
@@ -947,6 +1082,8 @@ export class MultiplayerManager {
       const pid = msg.id || senderKey;
       if (!pid || pid === this.localId) return;
       const pname = String(msg.name || 'Player').slice(0, 16);
+      const pUid = String(msg.uid || ('name_' + pname.toLowerCase())).slice(0, 40);
+      this._peerUidMap.set(pid, pUid);
       if (conn) {
         conn._bcPlayerId = pid;
         conn._gz = Boolean(msg.gz);
@@ -962,16 +1099,16 @@ export class MultiplayerManager {
       const existing = this.remotePlayers.get(pid);
       if (existing && now - (existing._helloAt || 0) < 15000) return;
 
-      const snap = this._buildWorldSnapshot();
+      const snap = this._buildWorldSnapshot(pUid);
       if (conn && conn.open) {
         this._sendConn(conn, snap);
       } else if (viaBc) {
         this._sendBroadcastChannel(snap, pid);
       }
-      // Spawn remote player model with their chosen skin and notify everyone!
-      const pPos = this.game.player ? this.game.player.pos : { x: 0.5, y: 48, z: 0.5 };
+      // Place remote player model at their saved rejoin position OR the true world spawn (NEVER near the host!)
+      const initPos = snap.guestState && Number.isFinite(snap.guestState.x) ? snap.guestState : snap.worldSpawn;
       const pSkin = msg.sk || 'steve';
-      const rp = this._upsertRemotePlayer(pid, pname, false, { x: pPos.x + 1.5, y: pPos.y + 0.5, z: pPos.z + 1.5, sk: pSkin });
+      const rp = this._upsertRemotePlayer(pid, pname, false, { x: initPos.x, y: initPos.y, z: initPos.z, sk: pSkin });
       rp._helloAt = now;
       if (!existing) {
         this._broadcastRaw({ t: 'join', id: pid, name: pname, sk: pSkin }, pid);
@@ -988,20 +1125,39 @@ export class MultiplayerManager {
         const fn = this._pendingWelcome;
         this._pendingWelcome = null;
         if (viaBc && !this.hostConn?.open) this.onlineMode = 'local';
+        if (msg.worldId) this.hostWorldId = String(msg.worldId);
         fn(msg);
       }
       return;
     }
 
     if (type === 'host_bye' && this.role === 'guest') {
+      this.saveAndSyncGuestState(false);
       this.game.ui?.addChatMessage('Host ended the multiplayer session.');
       this.game.ui?.toast('Host closed multiplayer world');
       this.disconnect(true);
       return;
     }
 
+    if (type === 'pstate' && this.role === 'host') {
+      const pid = msg.id || senderKey;
+      const uid = msg.uid || this._peerUidMap.get(pid);
+      if (uid && msg.st && typeof msg.st === 'object') {
+        this._recordGuestStateOnHost(uid, msg.st, pid);
+      }
+      return;
+    }
+
     if (type === 'bye') {
       const pid = msg.id || senderKey;
+      if (this.role === 'host') {
+        const uid = msg.uid || this._peerUidMap.get(pid);
+        if (uid && msg.st && typeof msg.st === 'object') {
+          this._recordGuestStateOnHost(uid, msg.st, pid);
+        }
+        this._peerUidMap.delete(pid);
+        if (this.game?.running) this.game.saveCurrentWorld(false);
+      }
       this.connections.delete(pid);
       this.bcPeers.delete(pid);
       this._removeRemotePlayer(pid, this.role === 'host');
@@ -1050,6 +1206,17 @@ export class MultiplayerManager {
     if (type === 'p') {
       if (senderId === this.localId) return;
       this._upsertRemotePlayer(senderId, msg.name, Boolean(msg.isHost), msg);
+      if (this.role === 'host') {
+        const uid = this._peerUidMap.get(senderId);
+        if (uid && Number.isFinite(msg.x) && Number.isFinite(msg.y) && Number.isFinite(msg.z)) {
+          this._recordGuestStateOnHost(uid, {
+            x: msg.x, y: msg.y, z: msg.z,
+            yaw: Number.isFinite(msg.yw) ? msg.yw : 0,
+            pitch: Number.isFinite(msg.pt) ? msg.pt : 0,
+            hp: Number.isFinite(msg.hp) ? msg.hp : 20
+          }, senderId);
+        }
+      }
       return;
     }
 
@@ -1112,6 +1279,11 @@ export class MultiplayerManager {
       const w = this.game.world;
       if (type === 'blk') {
         w.setBlock(msg.x, msg.y, msg.z, msg.b, true);
+      } else if (type === 'blks' && Array.isArray(msg.d)) {
+        const d = msg.d;
+        for (let i = 0; i + 3 < d.length; i += 4) {
+          w.setBlock(d[i], d[i + 1], d[i + 2], d[i + 3], true);
+        }
       } else if (type === 'door') {
         if (msg.op === 'place') {
           w.placeDoor(msg.x, msg.y, msg.z, msg.b, msg.f);
@@ -1369,6 +1541,15 @@ export class MultiplayerManager {
     // 1. Flush this frame's batched actions, then the compact pose update (changed-only + keepalive)
     this._flushOutbox();
     this._sendLocalPose(dt);
+
+    // 1b. Guests periodically sync & locally persist their exact position + full gear (delta-only: zero work when idle!)
+    if (this.role === 'guest') {
+      this._guestStateSyncTimer += dt;
+      if (this._guestStateSyncTimer >= 3.5) {
+        this._guestStateSyncTimer = 0;
+        this.saveAndSyncGuestState(false);
+      }
+    }
 
     // 2. Host syncs time & weather every 3 seconds
     if (this.role === 'host' && this.game.sky) {
