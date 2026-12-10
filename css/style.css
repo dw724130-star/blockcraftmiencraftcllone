@@ -83,24 +83,38 @@ input, select, textarea {
   background: radial-gradient(circle, rgba(235, 62, 12, 0.72), rgba(175, 18, 4, 0.92));
 }
 
-/* Authentic Minecraft First-Person Burning Fire Overlay */
+/* 1000x Upgraded Low-Poly Pixel-Art First-Person On-Fire Animation! */
 #fire-overlay {
   z-index: 6;
   overflow: hidden;
+  image-rendering: pixelated;
 }
 
 #fire-overlay .fire-glow {
   position: absolute;
   inset: 0;
-  background: linear-gradient(to top, rgba(255, 86, 12, 0.42) 0%, rgba(255, 120, 20, 0.16) 28%, transparent 62%);
-  animation: fireGlowPulse 0.24s ease-in-out infinite alternate;
+  background:
+    radial-gradient(ellipse 95% 58% at 50% 100%, rgba(255, 118, 18, 0.52) 0%, rgba(220, 44, 8, 0.28) 46%, transparent 78%),
+    linear-gradient(to right, rgba(235, 58, 10, 0.30) 0%, transparent 14%, transparent 86%, rgba(235, 58, 10, 0.30) 100%);
+  animation: fireGlowPulse 0.18s steps(3) infinite alternate;
+}
+
+#fire-overlay .fire-embers {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-repeat: repeat;
+  background-size: 96px 96px;
+  image-rendering: pixelated;
+  opacity: 0.92;
+  animation: fireEmbersRise 0.85s steps(12) infinite;
 }
 
 #fire-overlay .fire-flames {
   position: absolute;
-  left: -8%;
-  right: -8%;
-  bottom: -14px;
+  left: -6%;
+  right: -6%;
+  bottom: -6px;
   background-repeat: repeat-x;
   background-position: bottom center;
   image-rendering: pixelated;
@@ -108,48 +122,84 @@ input, select, textarea {
 }
 
 #fire-overlay .fire-flames-back {
-  height: 36vh;
-  max-height: 290px;
-  opacity: 0.82;
-  background-image:
-    repeating-linear-gradient(90deg, transparent 0 18px, rgba(220, 44, 6, 0.92) 18px 34px, rgba(255, 108, 16, 0.95) 34px 54px, transparent 54px 74px),
-    repeating-linear-gradient(90deg, rgba(255, 146, 22, 0.88) 0 22px, transparent 22px 46px, rgba(235, 60, 10, 0.92) 46px 76px);
-  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 38%, rgba(0,0,0,0.75) 68%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, #000 38%, rgba(0,0,0,0.75) 68%, transparent 100%);
-  animation: fireFlickerBack 0.18s steps(3) infinite alternate;
+  height: 40vh;
+  max-height: 310px;
+  background-size: auto 100%;
+  opacity: 0.88;
+  animation: fireStepBack 0.22s steps(4) infinite;
+}
+
+#fire-overlay .fire-flames-mid {
+  height: 31vh;
+  max-height: 245px;
+  background-size: auto 100%;
+  opacity: 0.94;
+  animation: fireStepMid 0.17s steps(4) infinite;
 }
 
 #fire-overlay .fire-flames-front {
-  height: 28vh;
-  max-height: 230px;
-  opacity: 0.92;
-  background-image:
-    repeating-linear-gradient(90deg, rgba(255, 198, 42, 0.95) 0 16px, rgba(255, 120, 18, 0.92) 16px 32px, transparent 32px 48px, rgba(255, 240, 122, 0.95) 48px 62px, rgba(255, 104, 16, 0.9) 62px 84px);
-  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 45%, rgba(0,0,0,0.65) 75%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 0%, #000 45%, rgba(0,0,0,0.65) 75%, transparent 100%);
-  animation: fireFlickerFront 0.14s steps(4) infinite alternate;
+  height: 23vh;
+  max-height: 185px;
+  background-size: auto 100%;
+  opacity: 0.98;
+  animation: fireStepFront 0.14s steps(4) infinite;
 }
 
 @keyframes fireGlowPulse {
-  from { opacity: 0.78; }
-  to { opacity: 1.0; }
+  0%   { opacity: 0.78; filter: brightness(0.95); }
+  50%  { opacity: 0.96; filter: brightness(1.08); }
+  100% { opacity: 1.0;  filter: brightness(1.16); }
 }
 
-@keyframes fireFlickerBack {
-  0%   { transform: translate3d(-10px, 8px, 0) scaleY(0.92); }
-  50%  { transform: translate3d(6px, -6px, 0) scaleY(1.06); }
-  100% { transform: translate3d(14px, 4px, 0) scaleY(0.98); }
+@keyframes fireEmbersRise {
+  0%   { background-position: 0 0; }
+  100% { background-position: 16px -96px; }
 }
 
-@keyframes fireFlickerFront {
-  0%   { transform: translate3d(12px, 10px, 0) scaleY(0.90); }
-  50%  { transform: translate3d(-8px, -8px, 0) scaleY(1.08); }
-  100% { transform: translate3d(-16px, 2px, 0) scaleY(0.96); }
+@keyframes fireStepBack {
+  0%   { transform: translate3d(-12px, 10px, 0) scaleY(0.92); }
+  25%  { transform: translate3d(4px, -4px, 0) scaleY(1.05); }
+  50%  { transform: translate3d(14px, 6px, 0) scaleY(0.96); }
+  75%  { transform: translate3d(-4px, -8px, 0) scaleY(1.08); }
+  100% { transform: translate3d(-12px, 10px, 0) scaleY(0.92); }
+}
+
+@keyframes fireStepMid {
+  0%   { transform: translate3d(10px, 8px, 0) scaleY(0.94); }
+  25%  { transform: translate3d(-6px, -6px, 0) scaleY(1.07); }
+  50%  { transform: translate3d(-14px, 4px, 0) scaleY(0.95); }
+  75%  { transform: translate3d(8px, -4px, 0) scaleY(1.06); }
+  100% { transform: translate3d(10px, 8px, 0) scaleY(0.94); }
+}
+
+@keyframes fireStepFront {
+  0%   { transform: translate3d(-8px, 6px, 0) scaleY(0.92); }
+  25%  { transform: translate3d(10px, -6px, 0) scaleY(1.08); }
+  50%  { transform: translate3d(2px, 4px, 0) scaleY(0.96); }
+  75%  { transform: translate3d(-12px, -4px, 0) scaleY(1.05); }
+  100% { transform: translate3d(-8px, 6px, 0) scaleY(0.92); }
 }
 
 #damage-overlay {
   background: radial-gradient(circle, rgba(220, 30, 30, 0.1), rgba(220, 20, 20, 0.55));
   animation: dmgFlash 0.25s ease-out;
+}
+
+#portal-overlay.portal-overlay {
+  z-index: 7;
+  opacity: 0;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(154, 48, 255, 0.18) 12%, rgba(124, 24, 232, 0.56) 56%, rgba(62, 10, 128, 0.88) 100%),
+    repeating-conic-gradient(from 0deg at 50% 50%, rgba(196, 92, 255, 0.26) 0deg 18deg, rgba(84, 16, 168, 0.18) 18deg 36deg);
+  image-rendering: pixelated;
+  transition: opacity 0.08s linear;
+  animation: netherPortalSwirl 1.4s steps(8) infinite;
+}
+
+@keyframes netherPortalSwirl {
+  0%   { filter: hue-rotate(0deg) saturate(1.15); transform: scale(1.0); }
+  50%  { filter: hue-rotate(14deg) saturate(1.4); transform: scale(1.04); }
+  100% { filter: hue-rotate(0deg) saturate(1.15); transform: scale(1.0); }
 }
 
 @keyframes dmgFlash {
@@ -952,13 +1002,12 @@ body.large-ui .hud-px-icon {
   background: #52e052;
 }
 
-/* Modals */
+/* Modals — NO backdrop-filter over full-screen WebGL2 canvas (prevents iPad/Safari/WebKit black-screen compositor bug!) */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(8, 10, 16, 0.68);
-  backdrop-filter: blur(5px);
+  background: rgba(8, 10, 16, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2436,9 +2485,7 @@ body.mc-theme {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 14, 24, 0.82);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(10, 14, 24, 0.88);
   padding: 24px;
 }
 
@@ -3910,26 +3957,31 @@ body.mc-theme .guide-card {
 /* ============================================================================
    INVENTORY DRAG-AND-DROP + DELETE / TRASH DROP ZONE
    ============================================================================ */
-#inventory-modal .inv-slot {
+#inventory-modal .inv-slot,
+.mc-classic-slot {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   cursor: grab;
-  transition: transform 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease, opacity 0.1s ease;
+  transition: transform 0.08s ease, border-color 0.08s ease, box-shadow 0.08s ease, opacity 0.08s ease;
 }
 
-#inventory-modal .inv-slot:active {
+#inventory-modal .inv-slot:active,
+.mc-classic-slot:active {
   cursor: grabbing;
 }
 
-#inventory-modal .inv-slot.dragging-src {
+#inventory-modal .inv-slot.dragging-src,
+.mc-classic-slot.dragging-src {
   opacity: 0.36;
   transform: scale(0.94);
 }
 
-#inventory-modal .inv-slot.drag-over {
+#inventory-modal .inv-slot.drag-over,
+.mc-classic-slot.drag-over {
   border-color: #ffe066 !important;
-  box-shadow: 0 0 0 3px rgba(255, 224, 102, 0.55), inset 0 0 12px rgba(255, 224, 102, 0.35) !important;
+  box-shadow: 0 0 0 3px rgba(255, 224, 102, 0.65), inset 0 0 12px rgba(255, 224, 102, 0.35) !important;
   transform: scale(1.06);
   z-index: 5;
 }
@@ -5048,9 +5100,7 @@ body.mc-theme .setting-row input[type="text"] {
 /* Join World Room-Code Popup Modal (ALWAYS above Title Screen z-index: 100!) */
 #join-world-modal {
   z-index: 165 !important;
-  background: rgba(6, 10, 18, 0.78) !important;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(6, 10, 18, 0.84) !important;
 }
 
 .join-world-window,
@@ -5922,14 +5972,19 @@ body.mc-theme #xp-bar-fill {
 
 #xp-level,
 body.mc-theme #xp-level {
-  top: -17px !important;
-  font-size: 16px !important;
-  font-weight: 900 !important;
-  color: #a3ff3b !important;
-  text-shadow:
-    2px 0 0 #090a0d, -2px 0 0 #090a0d,
-    0 2px 0 #090a0d, 0 -2px 0 #090a0d,
-    2px 2px 0 #090a0d, -2px -2px 0 #090a0d !important;
+  top: -21px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 22px !important;
+  line-height: 1 !important;
+  pointer-events: none !important;
+}
+
+#xp-level canvas.xp-px-canvas {
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
 }
 
 /* Chunky Low-Poly Pixel-Art Hotbar Housing & Slots (Centered Inventory Button, Zero Overlap!) */

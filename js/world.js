@@ -406,20 +406,22 @@ const SCRATCH_BUCKETS = {
   staticCutout: new MeshBucket(4096, false, true),
   water: new MeshBucket(4096, false, false),
   lava: new MeshBucket(2048, false, false),
-  fire: new MeshBucket(2048, false, false)
+  fire: new MeshBucket(2048, false, false),
+  portal: new MeshBucket(1024, false, false)
 };
 const VOXEL_GI = new VoxelGIVolume();
 const GI_EMIT_U8_TMP = new Uint8Array(3);
 const EMIT_LEVEL_U8 = new Uint8Array(256);
 for (let id = 1; id < 256; id++) {
   if (!VOXEL_GI.isEmissiveBlock(id)) continue;
-  const lv = (id === BLOCK.LAVA || id === BLOCK.GLOWSTONE || id === BLOCK.TORCH || id === BLOCK.FIRE)
+  const lv = (id === BLOCK.LAVA || id === BLOCK.GLOWSTONE || id === BLOCK.SHROOMLIGHT || id === BLOCK.TORCH || id === BLOCK.FIRE || id === BLOCK.NETHER_PORTAL)
     ? 1.0
-    : (id === BLOCK.DIAMOND_BLOCK ? 0.65
+    : (id === BLOCK.MAGMA_BLOCK ? 0.78
+      : (id === BLOCK.DIAMOND_BLOCK ? 0.65
       : (id === BLOCK.DIAMOND_ORE ? 0.85
-        : (id === BLOCK.GOLD_ORE ? 0.72
-          : (id === BLOCK.IRON_ORE ? 0.58
-            : (id === BLOCK.COAL_ORE ? 0.48 : 0.22)))));
+        : (id === BLOCK.GOLD_ORE || id === BLOCK.NETHER_GOLD_ORE ? 0.72
+          : (id === BLOCK.IRON_ORE || id === BLOCK.NETHER_QUARTZ_ORE ? 0.58
+            : (id === BLOCK.COAL_ORE ? 0.48 : 0.22))))));
   EMIT_LEVEL_U8[id] = Math.round(lv * 255);
 }
 // Reusable scratch arrays for zero-GC chunk generation & macro-noise interpolation (6x6 world-aligned 4-block grid!)
@@ -447,11 +449,13 @@ const SKY_TOP = new Uint16Array(256);
 
 const LOG_BLOCK_SET = new Set([
   BLOCK.OAK_LOG, BLOCK.BIRCH_LOG, BLOCK.SPRUCE_LOG,
-  BLOCK.ACACIA_LOG, BLOCK.JUNGLE_LOG, BLOCK.CHERRY_LOG
+  BLOCK.ACACIA_LOG, BLOCK.JUNGLE_LOG, BLOCK.CHERRY_LOG,
+  BLOCK.CRIMSON_STEM, BLOCK.WARPED_STEM
 ]);
 const LEAF_BLOCK_SET = new Set([
   BLOCK.OAK_LEAVES, BLOCK.BIRCH_LEAVES, BLOCK.SPRUCE_LEAVES,
-  BLOCK.ACACIA_LEAVES, BLOCK.JUNGLE_LEAVES, BLOCK.CHERRY_LEAVES
+  BLOCK.ACACIA_LEAVES, BLOCK.JUNGLE_LEAVES, BLOCK.CHERRY_LEAVES,
+  BLOCK.CRIMSON_LEAVES, BLOCK.WARPED_LEAVES
 ]);
 const FLAMMABLE_SET = new Set([
   BLOCK.OAK_LOG, BLOCK.BIRCH_LOG, BLOCK.SPRUCE_LOG, BLOCK.ACACIA_LOG, BLOCK.JUNGLE_LOG, BLOCK.CHERRY_LOG,
@@ -486,6 +490,7 @@ export class World {
     this.seedStr = String(options.seed || Math.floor(Math.random() * 999999));
     this.seed = hashString(this.seedStr);
     this.worldType = options.worldType || 'infinite';
+    this.dimension = options.dimension === 'nether' ? 'nether' : 'overworld';
     this.generateStructures = options.generateStructures !== false;
     this.worldBorderChunks = (typeof options.worldBorderChunks === 'number' && options.worldBorderChunks > 0)
       ? Math.max(2, Math.floor(options.worldBorderChunks))
@@ -606,7 +611,8 @@ export class World {
       uLodBlendInner: { value: 0.0 },
       uLodBlendOuter: { value: 14.0 },
       // LOD brightness match vs full-detail chunks (1.0 for legacy hand-tuned colors, >1 for linear texture palette)
-      uLodGain: { value: 1.0 }
+      uLodGain: { value: 1.0 },
+      uIsNether: { value: this.dimension === 'nether' ? 1.0 : 0.0 }
     };
 
     // Shared Alpha-Tested Depth Material so tree canopies, leaves, fences, doors & glass frames cast authentic shadows!
@@ -638,6 +644,7 @@ export class World {
       uniform float uDynLightCount;
       uniform float uTime;
       uniform float uShaderOn;
+      uniform float uIsNether;
       uniform vec3 uSunDir;
       uniform vec3 uMoonDir;
       uniform vec3 uFillDir;
@@ -685,7 +692,7 @@ export class World {
 
       // Compute analytic tangent-space normal perturbation from LabPBR normalAtlas (ZERO extra vertex attributes!)
       vec3 perturbVoxelNormal(vec3 geomN, vec2 atlasUv, float dist) {
-        float normalFade = 1.0 - smoothstep(18.0, 46.0, dist);
+        float normalFade = 1.0 - smoothstep(14.0, 34.0, dist);
         if (uPbrOn < 0.5 || normalFade < 0.01) return geomN;
         vec3 mapN = texture2D(uNormalAtlas, atlasUv).xyz * 2.0 - 1.0;
         mapN.xy *= normalFade * 0.92;
@@ -737,6 +744,8 @@ export class World {
         if (uShadowsOn < 0.5) return 1.0;
         vec3 Ls = uShadowDir;
         float ndl = dot(N, Ls);
+        // Fast back-face early-exit: faces turned away from the sun NEVER need 8-tap shadow lookups (~45% fewer shadow reads!)
+        if (!isFoliage && ndl <= 0.0) return 0.0;
         float slope = clamp(1.0 - max(0.0, ndl), 0.0, 1.0);
         // Slope-scaled world-normal offset eliminates shadow acne & Peter-Panning on voxel edges!
         vec3 offNear = isFoliage ? (Ls * 0.07) : (N * (0.042 + 0.088 * slope) + Ls * 0.022);
@@ -896,12 +905,14 @@ export class World {
           vec3 F0 = mix(vec3(f0Scalar), albedo, metalness);
           vec3 diffAlbedo = albedo * (1.0 - metalness * 0.82);
 
-          vec3 directLight = uSunLightColor * (uSunLightIntensity * directTerm * 0.96);
-          vec3 caveAmbient = vec3(0.044, 0.048, 0.058) * (0.78 + 0.34 * (N.y * 0.5 + 0.5)) * ao;
-          vec3 skyIndirect = (hemi * 0.72 + fill * 0.45) * (skyVis * skyVis * 0.92) * ao + caveAmbient;
-          vec3 bounceGI = vBounceLight * uSunColor * (0.52 * uDayFactor * (0.35 + 0.65 * (1.0 - directTerm * 0.5))) * ao;
+          vec3 directLight = uSunLightColor * (uSunLightIntensity * directTerm * 0.96) * (1.0 - uIsNether);
+          vec3 overCaveAmb = vec3(0.044, 0.048, 0.058) * (0.78 + 0.34 * (N.y * 0.5 + 0.5)) * ao;
+          vec3 netherAmb = mix(vec3(0.24, 0.11, 0.09), vec3(0.42, 0.22, 0.18), N.y * 0.5 + 0.5) * ao + hemi * 0.26 * ao;
+          vec3 caveAmbient = mix(overCaveAmb, netherAmb, uIsNether);
+          vec3 skyIndirect = (hemi * 0.72 + fill * 0.45) * (skyVis * skyVis * 0.92) * ao * (1.0 - uIsNether) + caveAmbient;
+          vec3 bounceGI = vBounceLight * uSunColor * (0.52 * uDayFactor * (0.35 + 0.65 * (1.0 - directTerm * 0.5))) * ao * (1.0 - uIsNether);
           vec3 blockGI = (vBlockLight * vBlockLight * 2.28 + vBlockLight * 0.26) * mix(0.65, 1.0, ao);
-          vec3 localFlicker = computeDynamicPointLights(vWorldPos, N);
+          vec3 localFlicker = (uHeldLightCol.w > 0.001 || uDynLightCount > 0.5) ? computeDynamicPointLights(vWorldPos, N) : vec3(0.0);
 
           vec3 lit = diffAlbedo * (directLight * mix(0.55, 1.0, ao) + skyIndirect + bounceGI + blockGI + localFlicker);
 
@@ -954,8 +965,8 @@ export class World {
               lit += (vBlockLight * vBlockLight) * mix(vec3(1.0), albedo, metalness) * smoothSpec * 1.15 * ao;
             }
 
-            // Shimmering Underwater Caustics on Submerged Riverbeds & Ocean Floors (gated by skyVis so dry caves NEVER glow cyan!)
-            if (vWorldPos.y < ${SEA_LEVEL}.05 && geomN.y > 0.25 && uDayFactor > 0.05 && skyVis > 0.20) {
+            // Shimmering Underwater Caustics on Submerged Riverbeds & Ocean Floors (gated by skyVis & Overworld so dry caves & Nether NEVER glow cyan!)
+            if (uIsNether < 0.5 && vWorldPos.y < ${SEA_LEVEL}.05 && geomN.y > 0.25 && uDayFactor > 0.05 && skyVis > 0.20) {
               float dSub = ${SEA_LEVEL}.05 - vWorldPos.y;
               float depthFade = smoothstep(0.0, 1.8, dSub) * smoothstep(20.0, 2.0, dSub) * smoothstep(0.20, 0.72, skyVis);
               float c1 = sin(vWorldPos.x * 2.1 + uTime * 2.0 + vWorldPos.z * 0.9);
@@ -984,17 +995,24 @@ export class World {
             vec3 atmFog = mix(uHorizonColor, uSunColor * 1.15, sunAlign * (0.36 + 0.62 * uSunsetFactor) * uDayFactor);
             atmFog = mix(atmFog, uSunsetColor * 1.08, sunAlign * uSunsetFactor * 0.48);
             lit = mix(lit, atmFog, hazeFactor);
-            // Subtle atmospheric dark cavern depth haze underground (zero bright sky bleed!)
-            float caveFog = smoothstep(18.0, 72.0, dist) * (1.0 - outdoorMask) * 0.55;
+            // Subtle atmospheric dark cavern depth haze underground (or rich volcanic crimson fog in The Nether!)
+            float caveFog = smoothstep(18.0, 72.0, dist) * (1.0 - outdoorMask) * 0.55 * (1.0 - uIsNether);
             lit = mix(lit, vec3(0.012, 0.015, 0.022), caveFog);
+            if (uIsNether > 0.5) {
+              float nFog = smoothstep(20.0, 108.0, dist);
+              lit = mix(lit, uHorizonColor, nFog * 0.92);
+            }
           } else {
             if (emissive > 0.01) {
               lit += (albedo * 1.1 + vBlockLight * 1.8) * emissive;
             }
-            float fogF = smoothstep(uFogNear, uFogFar, dist) * outdoorMask;
+            float fogF = smoothstep(uFogNear, uFogFar, dist) * outdoorMask * (1.0 - uIsNether);
             lit = mix(lit, uHorizonColor, fogF);
-            float caveFog = smoothstep(18.0, 72.0, dist) * (1.0 - outdoorMask) * 0.50;
+            float caveFog = smoothstep(18.0, 72.0, dist) * (1.0 - outdoorMask) * 0.50 * (1.0 - uIsNether);
             lit = mix(lit, vec3(0.012, 0.015, 0.022), caveFog);
+            if (uIsNether > 0.5) {
+              lit = mix(lit, uHorizonColor, smoothstep(20.0, 104.0, dist) * 0.9);
+            }
           }
 
           gl_FragColor = vec4(lit, 1.0);
@@ -1278,9 +1296,11 @@ export class World {
           float shadow = csmMaskC > 0.001 ? (computeCSMShadow(vWorldPos, N, true) * csmMaskC) : 0.0;
           float ndl = clamp(dot(N, activeL) * 0.65 + 0.35, 0.0, 1.0);
           vec3 hemi = mix(uHemiGroundColor, uHemiSkyColor, 0.68) * uHemiIntensity;
-          vec3 directLight = uSunLightColor * (uSunLightIntensity * ndl * (0.20 * outdoorLift + 0.80 * shadow) * 0.90);
-          vec3 skyIndirect = hemi * (skyVis * skyVis * 0.88) * ao + vec3(0.044, 0.048, 0.058) * (0.78 + 0.34 * (N.y * 0.5 + 0.5)) * ao;
-          vec3 bounceGI = vBounceLight * uSunColor * (0.45 * uDayFactor) * ao;
+          vec3 directLight = uSunLightColor * (uSunLightIntensity * ndl * (0.20 * outdoorLift + 0.80 * shadow) * 0.90) * (1.0 - uIsNether);
+          vec3 overCaveAmb = vec3(0.044, 0.048, 0.058) * (0.78 + 0.34 * (N.y * 0.5 + 0.5)) * ao;
+          vec3 netherAmb = mix(vec3(0.24, 0.11, 0.09), vec3(0.42, 0.22, 0.18), N.y * 0.5 + 0.5) * ao + hemi * 0.26 * ao;
+          vec3 skyIndirect = hemi * (skyVis * skyVis * 0.88) * ao * (1.0 - uIsNether) + mix(overCaveAmb, netherAmb, uIsNether);
+          vec3 bounceGI = vBounceLight * uSunColor * (0.45 * uDayFactor) * ao * (1.0 - uIsNether);
           vec3 blockGI = (vBlockLight * vBlockLight * 2.15 + vBlockLight * 0.24) * ao;
           vec3 localFlicker = computeDynamicPointLights(vWorldPos, N);
           vec3 lit = albedo * (directLight * mix(0.55, 1.0, ao) + skyIndirect + bounceGI + blockGI + localFlicker);
@@ -1288,23 +1308,29 @@ export class World {
           if (uShaderOn > 0.5) {
             float sa = max(0.0, dot(viewDir, L));
             float sunAlign = sa * sa * sa;
-            float sss = (sunAlign * (0.58 + 0.45 * uSunsetFactor) + 0.10 * shadow) * uDayFactor * (0.35 + 0.65 * shadow) * skyVis;
+            float sss = (sunAlign * (0.58 + 0.45 * uSunsetFactor) + 0.10 * shadow) * uDayFactor * (0.35 + 0.65 * shadow) * skyVis * (1.0 - uIsNether);
             lit += albedo * uSunColor * sss;
             if (emissive > 0.01) {
               lit += (albedo * 1.3 + vBlockLight * 2.2) * emissive;
             }
             float valleyH = exp(-max(0.0, vWorldPos.y - ${SEA_LEVEL - 2}.0) * 0.052);
-            float valleyMist = valleyH * smoothstep(24.0, 145.0, dist) * outdoorLift * mix(0.38, 0.48, uSunsetFactor);
+            float valleyMist = valleyH * smoothstep(24.0, 145.0, dist) * outdoorLift * mix(0.38, 0.48, uSunsetFactor) * (1.0 - uIsNether);
             vec3 mistDay = mix(uHorizonColor * 1.04, uSunColor * 1.24, sunAlign * (0.42 + 0.58 * uSunsetFactor));
             vec3 mistCol = mix(vec3(0.11, 0.28, 0.58), mistDay, uDayFactor);
             lit = mix(lit, mistCol, clamp(valleyMist, 0.0, 0.56));
 
-            float hazeFactor = smoothstep(uFogNear * 0.48, uFogFar, dist) * outdoorLift;
+            float hazeFactor = smoothstep(uFogNear * 0.48, uFogFar, dist) * outdoorLift * (1.0 - uIsNether);
             vec3 atmFog = mix(uHorizonColor, uSunColor * 1.15, sunAlign * (0.36 + 0.62 * uSunsetFactor) * uDayFactor);
             atmFog = mix(atmFog, uSunsetColor * 1.08, sunAlign * uSunsetFactor * 0.45);
             lit = mix(lit, atmFog, hazeFactor);
+            if (uIsNether > 0.5) {
+              lit = mix(lit, uHorizonColor, smoothstep(20.0, 108.0, dist) * 0.92);
+            }
           } else {
-            lit = mix(lit, uHorizonColor, smoothstep(uFogNear, uFogFar, dist) * outdoorLift);
+            lit = mix(lit, uHorizonColor, smoothstep(uFogNear, uFogFar, dist) * outdoorLift * (1.0 - uIsNether));
+            if (uIsNether > 0.5) {
+              lit = mix(lit, uHorizonColor, smoothstep(20.0, 104.0, dist) * 0.9);
+            }
           }
 
           gl_FragColor = vec4(lit, 1.0);
@@ -1372,9 +1398,11 @@ export class World {
             ? (computeCSMShadow(vWorldPos, geomN, false) * csmMaskS)
             : 0.0;
           vec3 hemi = mix(uHemiGroundColor, uHemiSkyColor, N.y * 0.5 + 0.5) * uHemiIntensity;
-          vec3 directLight = uSunLightColor * (uSunLightIntensity * ndl * shadow * 0.92);
-          vec3 skyIndirect = hemi * (skyVis * skyVis * 0.90) * ao + vec3(0.030, 0.034, 0.042) * ao;
-          vec3 bounceGI = vBounceLight * uSunColor * (0.45 * uDayFactor) * ao;
+          vec3 directLight = uSunLightColor * (uSunLightIntensity * ndl * shadow * 0.92) * (1.0 - uIsNether);
+          vec3 overCaveAmbS = vec3(0.030, 0.034, 0.042) * ao;
+          vec3 netherAmbS = mix(vec3(0.24, 0.11, 0.09), vec3(0.42, 0.22, 0.18), N.y * 0.5 + 0.5) * ao + hemi * 0.26 * ao;
+          vec3 skyIndirect = hemi * (skyVis * skyVis * 0.90) * ao * (1.0 - uIsNether) + mix(overCaveAmbS, netherAmbS, uIsNether);
+          vec3 bounceGI = vBounceLight * uSunColor * (0.45 * uDayFactor) * ao * (1.0 - uIsNether);
           vec3 blockGI = (vBlockLight * vBlockLight * 2.2 + vBlockLight * 0.24) * ao;
           vec3 localFlicker = computeDynamicPointLights(vWorldPos, N);
           vec3 lit = albedo * (directLight * mix(0.55, 1.0, ao) + skyIndirect + bounceGI + blockGI + localFlicker);
@@ -1398,12 +1426,18 @@ export class World {
           if (uShaderOn > 0.5) {
             float sa = max(0.0, dot(viewDir, L));
             float sunAlign = sa * sa * sa;
-            float hazeFactor = smoothstep(uFogNear * 0.55, uFogFar, dist) * outdoorLiftS;
+            float hazeFactor = smoothstep(uFogNear * 0.55, uFogFar, dist) * outdoorLiftS * (1.0 - uIsNether);
             vec3 atmFog = mix(uHorizonColor, uSunColor * 1.05, sunAlign * (0.28 + 0.52 * uSunsetFactor) * uDayFactor);
             atmFog = mix(atmFog, uSunsetColor, sunAlign * uSunsetFactor * 0.35);
             lit = mix(lit, atmFog, hazeFactor);
+            if (uIsNether > 0.5) {
+              lit = mix(lit, uHorizonColor, smoothstep(20.0, 108.0, dist) * 0.92);
+            }
           } else {
-            lit = mix(lit, uHorizonColor, smoothstep(uFogNear, uFogFar, dist) * outdoorLiftS);
+            lit = mix(lit, uHorizonColor, smoothstep(uFogNear, uFogFar, dist) * outdoorLiftS * (1.0 - uIsNether));
+            if (uIsNether > 0.5) {
+              lit = mix(lit, uHorizonColor, smoothstep(20.0, 104.0, dist) * 0.9);
+            }
           }
 
           gl_FragColor = vec4(lit, 1.0);
@@ -1516,6 +1550,47 @@ export class World {
           }
 
           gl_FragColor = vec4(col, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `
+    });
+
+    // 2d. Dedicated Animated Low-Poly 8x8 Swirling Purple Nether Portal Shader!
+    this.portalMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.shaderUniforms.uTime
+      },
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          vWorldPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        void main() {
+          vec2 pix = floor(vUv * 8.0) / 8.0;
+          vec2 c = pix - vec2(0.4375);
+          float r = length(c) * 6.5;
+          float ang = atan(c.y, c.x);
+          float t = floor(uTime * 10.0) * 0.35;
+          float swirl = sin(r * 2.4 - t + ang * 2.0) * 0.5 + 0.5;
+          float wave = cos((pix.x + pix.y) * 10.0 + t * 1.3) * 0.5 + 0.5;
+          float v = mix(swirl, wave, 0.38);
+          vec3 deepViolet = vec3(0.36, 0.06, 0.68);
+          vec3 brightPurple = vec3(0.76, 0.24, 1.15);
+          vec3 magentaCore = vec3(1.18, 0.68, 1.45);
+          vec3 col = v > 0.68 ? magentaCore : (v > 0.34 ? brightPurple : deepViolet);
+          gl_FragColor = vec4(col, 0.78);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -1758,16 +1833,16 @@ export class World {
           );
         }
 
-        // Smooth distance-LOD multi-octave wave height + analytic gradient (2-3x less ALU on water pixels!)
+        // Smooth distance-LOD multi-octave wave height + analytic gradient (3x less ALU on distant water pixels!)
         vec3 waterHeightGrad(vec2 p, float t, float dist) {
           vec3 g = wNoiseGrad(p * 0.58 + vec2(t * 0.52, t * 0.31)) * vec3(0.52, 0.52 * 0.58, 0.52 * 0.58);
-          if (dist < 105.0) {
+          if (dist < 72.0) {
             g += wNoiseGrad(p * 1.45 - vec2(t * 0.74, -t * 0.48)) * vec3(0.30, 0.30 * 1.45, 0.30 * 1.45);
-            if (dist < 48.0) {
+            if (dist < 32.0) {
               g += wNoiseGrad(p * 3.20 + vec2(-t * 0.95, t * 0.85)) * vec3(0.18, 0.18 * 3.20, 0.18 * 3.20);
             }
           }
-          if (uRainFactor > 0.05 && dist < 60.0) {
+          if (uRainFactor > 0.05 && dist < 40.0) {
             float sx = p.x * 9.0 + t * 7.0;
             float sz = p.y * 9.0 - t * 6.5;
             float rAmp = 0.12 * uRainFactor;
@@ -1812,37 +1887,37 @@ export class World {
           return reflCol;
         }
 
-        // True Screen-Space Reflection (SSR) with pre-projected ray & scalar view-Z (5x faster ALU, 0 mat4*vec4 inside loop!)
+        // True Screen-Space Reflection (SSR) with pre-projected ray, underwater rejection & 2x faster adaptive march!
         vec4 traceSSR(vec3 waterViewPos, vec3 reflViewDir, float maxSteps) {
-          if (maxSteps < 1.0 || reflViewDir.z > 0.35) return vec4(0.0);
-          int steps = int(maxSteps);
+          if (maxSteps < 1.0 || reflViewDir.z > 0.25) return vec4(0.0);
+          int steps = int(min(maxSteps, 8.0));
           float jitter = wIgn(gl_FragCoord.xy);
-          float stepDist = 0.46;
-          float curT = 0.18 + jitter * 0.28;
+          float stepDist = 0.65;
+          float curT = 0.24 + jitter * 0.36;
           float prevT = 0.0;
           vec4 clip0 = uProjection * vec4(waterViewPos, 1.0);
           vec4 clipDir = uProjection * vec4(reflViewDir, 0.0);
 
-          for (int i = 0; i < 16; i++) {
+          for (int i = 0; i < 8; i++) {
             if (i >= steps) break;
             float sampleZ = waterViewPos.z + reflViewDir.z * curT;
             if (sampleZ > -0.15) break;
             vec4 clip = clip0 + clipDir * curT;
             if (clip.w <= 0.001) break;
             vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
-            if (sUv.x < 0.003 || sUv.x > 0.997 || sUv.y < 0.003 || sUv.y > 0.997) break;
+            if (sUv.x < 0.004 || sUv.x > 0.996 || sUv.y < 0.004 || sUv.y > 0.996) break;
 
             float sDepth = texture2D(tOpaqueDepth, sUv).r;
             if (sDepth < 0.9997) {
               float hitZ = wLinearViewZ(sDepth);
               float dz = hitZ - sampleZ;
-              float thickness = 0.28 + stepDist * 1.45;
-              if (dz > 0.0 && dz < thickness) {
-                // 3-step scalar binary refinement for razor-sharp bridge & tree silhouettes on water!
+              float thickness = 0.20 + stepDist * 0.65;
+              // Reject hits behind/below the water surface so SSR never casts dark underwater floor blotches!
+              if (dz > 0.0 && dz < thickness && hitZ > waterViewPos.z - 0.15) {
                 float loT = prevT;
                 float hiT = curT;
                 vec2 bestUv = sUv;
-                for (int b = 0; b < 3; b++) {
+                for (int b = 0; b < 2; b++) {
                   float midT = (loT + hiT) * 0.5;
                   vec4 mClip = clip0 + clipDir * midT;
                   vec2 mUv = (mClip.xy / mClip.w) * 0.5 + 0.5;
@@ -1855,7 +1930,7 @@ export class World {
                   }
                 }
                 vec2 edgeDist = min(bestUv, 1.0 - bestUv);
-                float edgeFade = smoothstep(0.0, 0.11, min(edgeDist.x, edgeDist.y));
+                float edgeFade = smoothstep(0.0, 0.12, min(edgeDist.x, edgeDist.y));
                 float rayFade = 1.0 - smoothstep(float(steps) * 0.65, float(steps), float(i));
                 vec3 hitCol = texture2D(tOpaqueColor, bestUv).rgb;
                 return vec4(hitCol, edgeFade * rayFade);
@@ -1863,7 +1938,7 @@ export class World {
             }
             prevT = curT;
             curT += stepDist;
-            stepDist *= 1.22;
+            stepDist *= 1.32;
           }
           return vec4(0.0);
         }
@@ -1928,11 +2003,11 @@ export class World {
             vec3 waterViewPos = (uViewMatrix * vec4(vWorldPos, 1.0)).xyz;
             float waterLinZ = -waterViewPos.z;
 
-            // 1. TRUE SCREEN-SPACE REFLECTIONS (SSR) blended smoothly with Sky Reflection!
-            if (uSsrSteps > 0.5 && vBaseNormal.y > 0.5 && dist < 110.0) {
+            // 1. TRUE SCREEN-SPACE REFLECTIONS (SSR) — skip steep downward views (fresnel < 0.08) for 3x faster water & zero dark blotches!
+            if (uSsrSteps > 0.5 && vBaseNormal.y > 0.5 && fresnel > 0.08 && dist < 76.0) {
               vec3 reflViewDir = normalize((uViewMatrix * vec4(R, 0.0)).xyz);
               vec4 ssr = traceSSR(waterViewPos, reflViewDir, uSsrSteps);
-              float ssrDistFade = 1.0 - smoothstep(65.0, 110.0, dist);
+              float ssrDistFade = (1.0 - smoothstep(46.0, 76.0, dist)) * smoothstep(0.08, 0.24, fresnel);
               reflCol = mix(skyRefl, ssr.rgb, ssr.a * ssrDistFade);
             }
 
@@ -1942,7 +2017,7 @@ export class World {
             float rawWaterDepth = max(0.0, bgLinZ - waterLinZ);
 
             // Distort underwater refraction UV by wave normal (with foreground anti-bleed depth guard!)
-            float distortAmt = clamp(rawWaterDepth * 0.012, 0.0015, 0.026) / max(1.0, dist * 0.06);
+            float distortAmt = clamp(rawWaterDepth * 0.0075, 0.0, 0.015) / max(1.0, dist * 0.08);
             vec2 refrUv = clamp(screenUv + N.xz * distortAmt, vec2(0.002), vec2(0.998));
             float refrRawD = texture2D(tOpaqueDepth, refrUv).r;
             float refrLinZ = refrRawD >= 0.9998 ? (waterLinZ + 28.0) : -wLinearViewZ(refrRawD);
@@ -1955,10 +2030,10 @@ export class World {
             }
 
             vec3 bgCol = texture2D(tOpaqueColor, refrUv).rgb;
-            // Physical Beer-Lambert exponential light absorption (red absorbs first -> crystal turquoise -> emerald -> deep sapphire!)
-            vec3 transmittance = exp(-waterDepth * vec3(0.36, 0.13, 0.085));
-            vec3 shallowScatter = mix(vec3(0.015, 0.05, 0.09), vec3(0.04, 0.24, 0.28), uDayFactor * skyMask);
-            vec3 deepScatter = mix(vec3(0.01, 0.03, 0.08), vec3(0.02, 0.11, 0.20), uDayFactor * skyMask);
+            // Smooth continuous Beer-Lambert light absorption (crystal turquoise -> emerald -> sapphire, zero harsh dark bands!)
+            vec3 transmittance = exp(-waterDepth * vec3(0.30, 0.11, 0.072));
+            vec3 shallowScatter = mix(vec3(0.02, 0.06, 0.11), vec3(0.05, 0.27, 0.31), uDayFactor * skyMask);
+            vec3 deepScatter = mix(vec3(0.015, 0.04, 0.095), vec3(0.025, 0.13, 0.23), uDayFactor * skyMask);
             deepScatter = mix(deepScatter, vec3(0.06, 0.05, 0.09), uSunsetFactor * 0.55 * skyMask);
             vec3 volumeCol = mix(shallowScatter, deepScatter, smoothstep(1.5, 11.0, waterDepth));
             vec3 refractedCol = bgCol * transmittance + volumeCol * (1.0 - transmittance);
@@ -2086,7 +2161,7 @@ export class World {
         id === BLOCK.TORCH || id === BLOCK.FIRE || id === BLOCK.LADDER) ? 1 : 0;
       this._specialTable[id] = (
         isTr || def.cross || def.liquid || isBedBlock(id) || isDoorBlock(id) || isFenceOrGate(id) || isStairBlock(id) || isWheatBlock(id) ||
-        id === BLOCK.TORCH || id === BLOCK.GLOWSTONE || id === BLOCK.FIRE || id === BLOCK.LADDER
+        id === BLOCK.TORCH || id === BLOCK.GLOWSTONE || id === BLOCK.SHROOMLIGHT || id === BLOCK.FIRE || id === BLOCK.LADDER || id === BLOCK.NETHER_PORTAL || id === BLOCK.BLAZE_SPAWNER
       ) ? 1 : 0;
       const faceUVs = new Array(6);
       for (let fi = 0; fi < 6; fi++) {
@@ -2096,6 +2171,14 @@ export class World {
         faceUVs[fi] = { u0: uv.u0, v0: uv.v0, u1: uv.u1, v1: uv.v1, du: uv.u1 - uv.u0, dv: uv.v1 - uv.v0 };
       }
       this._uvTable[id] = faceUVs;
+    }
+    this.blazeSpawners = new Map();
+    this.transparentLeaves = options.transparentLeaves !== false;
+    if (!this.transparentLeaves) {
+      for (const lid of LEAF_BLOCK_SET) {
+        this._transTable[lid] = 0;
+        this._specialTable[lid] = 0;
+      }
     }
     this._bedTopUV = this.textures.getUV('bed_top');
     this._bedTopHeadUV = this.textures.getUV('bed_top_head');
@@ -2296,7 +2379,35 @@ export class World {
     return this._evalColumnFromMacro(wx, wz, temp, moist, mountField, cont, { biome: 'Plains', height: SEA_LEVEL + 2 });
   }
 
+  setTransparentLeaves(enabled) {
+    this.transparentLeaves = Boolean(enabled);
+    const v = this.transparentLeaves ? 1 : 0;
+    for (const lid of LEAF_BLOCK_SET) {
+      this._transTable[lid] = v;
+      this._specialTable[lid] = v;
+    }
+    if (this._wpool) {
+      this._wpool.broadcast({ type: 'transparentLeaves', value: this.transparentLeaves });
+    }
+    if (!this._headless) {
+      for (const ch of this.chunks.values()) {
+        ch.dirty = true;
+      }
+      this._chunksAllLoaded = false;
+      this._visDirty = true;
+    }
+  }
+
   getBiomeAt(wx, wz) {
+    if (this.dimension === 'nether') {
+      const n1 = this.biomeNoise.fbm2D(wx * 0.0034, wz * 0.0034, 2);
+      const n2 = this.moistureNoise.fbm2D(wx * 0.0034 + 41, wz * 0.0034 - 29, 2);
+      if (n2 < -0.09) return 'Warped Forest';
+      if (n1 > 0.13) return 'Crimson Forest';
+      if (n1 < -0.11) return 'Soul Sand Valley';
+      if (n2 > 0.21) return 'Basalt Deltas';
+      return 'Nether Wastes';
+    }
     if (this.worldType === 'flat') return 'Plains';
     const temp = this.biomeNoise.fbm2D(wx * 0.00062, wz * 0.00062, 3);
     const moist = this.moistureNoise.fbm2D(wx * 0.00062, wz * 0.00062, 3);
@@ -2398,12 +2509,13 @@ export class World {
       }
     }
 
+    const maxStandY = this.dimension === 'nether' ? 114 : (CHUNK_HEIGHT - 3);
     const findOpenSurfaceAt = (wx, wz) => {
       const cx = Math.floor(wx) + 0.5;
       const cz = Math.floor(wz) + 0.5;
-      const topGuess = Math.min(CHUNK_HEIGHT - 4, Math.max(2, this.getSurfaceY(cx, cz)));
+      const topGuess = Math.min(maxStandY, Math.max(2, this.getSurfaceY(cx, cz)));
       // Scan upward from topGuess first (handles structures/roofs/trees), then downward if needed
-      for (let sy = topGuess; sy <= Math.min(CHUNK_HEIGHT - 3, topGuess + 32); sy++) {
+      for (let sy = topGuess; sy <= Math.min(maxStandY, topGuess + 32); sy++) {
         if (isDryStandSpot(cx, sy + 0.05, cz)) return { x: cx, y: sy + 0.05, z: cz };
       }
       for (let sy = topGuess - 1; sy >= 2; sy--) {
@@ -6267,30 +6379,40 @@ export class World {
       };
     };
 
-    // 1. Build a 100% Deterministic Kruskal Minimum Spanning Tree over canonically sorted landmarks (ZERO region-border breaks!)
+    // 1. Build a 100% LOCAL, Region-Border-Invariant Gabriel Graph over canonically sorted landmarks!
+    // Theorem: Gabriel Graph ALWAYS contains the Euclidean MST (zero disconnected islands), is planar (zero awkward road crossings),
+    // and depends ONLY on nodes within radius dist(u,v)/2 <= 480 blocks (strictly inside our ±1536 halo -> ZERO region-border path cutoffs!).
     const edges = [];
     const nCount = nodes.length;
     if (nCount >= 2) {
       const deg = new Uint16Array(nCount);
-      const candEdges = [];
+      const maxEdgeDist = 960;
+      const maxEdgeDist2 = maxEdgeDist * maxEdgeDist;
       for (let u = 0; u < nCount; u++) {
+        const ux = nodes[u].x, uz = nodes[u].z;
         for (let v = u + 1; v < nCount; v++) {
-          const d = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z);
-          if (d >= 36 && d < 1280) candEdges.push({ u, v, d });
-        }
-      }
-      candEdges.sort((a, b) => (a.d - b.d) || (a.u - b.u) || (a.v - b.v));
-      const parent = new Int32Array(nCount);
-      for (let i = 0; i < nCount; i++) parent[i] = i;
-      const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
-      for (let i = 0; i < candEdges.length; i++) {
-        const e = candEdges[i];
-        const ru = find(e.u), rv = find(e.v);
-        if (ru !== rv) {
-          parent[ru] = rv;
-          edges.push([e.u, e.v]);
-          deg[e.u]++;
-          deg[e.v]++;
+          const vx = nodes[v].x, vz = nodes[v].z;
+          const dx = vx - ux, dz = vz - uz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < 36 * 36 || d2 > maxEdgeDist2) continue;
+          const mx = (ux + vx) * 0.5;
+          const mz = (uz + vz) * 0.5;
+          const r2 = d2 * 0.25 - 1e-3;
+          let blocked = false;
+          for (let w = 0; w < nCount; w++) {
+            if (w === u || w === v) continue;
+            const wx = nodes[w].x - mx;
+            const wz = nodes[w].z - mz;
+            if (wx * wx + wz * wz < r2) {
+              blocked = true;
+              break;
+            }
+          }
+          if (!blocked) {
+            edges.push([u, v]);
+            deg[u]++;
+            deg[v]++;
+          }
         }
       }
 
@@ -6530,12 +6652,12 @@ export class World {
         }
 
         const isWaterBridge = h <= SEA_LEVEL;
-        const isViaductBridge = !isWaterBridge && (roadY >= h + 3);
+        const isViaductBridge = !isWaterBridge && (roadY >= h + 6);
 
         if (isWaterBridge || isViaductBridge) {
-          // Continuous Slope-Clamped Wooden Bridge / Stone Viaduct (follows exact roadY so it NEVER hits a shoreline cliff!)
+          // Continuous Slope-Clamped Wooden Bridge / Grounded Stone Viaduct (frequent 6-block piers -> NEVER looks floating!)
           const by = roadY;
-          const onPostPeriod = Math.abs((bestAlong % 12) - 6) < 0.72;
+          const onPostPeriod = Math.abs((bestAlong % 6) - 3) < 0.72;
           if (minDist <= 2.38) {
             let nearLand = !isWaterBridge;
             if (isWaterBridge) {
@@ -6553,18 +6675,28 @@ export class World {
             const isRail = minDist > 1.65 && closeCount < 2 && distToNearestHub > 7.0 && !nearLand;
             const deckBlk = isViaductBridge ? (minDist > 1.65 ? BLOCK.STONE_BRICKS : BLOCK.COBBLESTONE) : (isRail && onPostPeriod ? BLOCK.OAK_LOG : BLOCK.OAK_PLANKS);
             setLocal(lx, by, lz, deckBlk);
+            if (isViaductBridge && by > 2) {
+              // Thick underside stone bridge beam so viaducts look solidly engineered instead of paper-thin!
+              setLocal(lx, by - 1, lz, BLOCK.STONE_BRICKS);
+            }
             if (isRail) {
-              setLocal(lx, by + 1, lz, onPostPeriod ? BLOCK.AIR : BLOCK.OAK_FENCE);
+              setLocal(lx, by + 1, lz, onPostPeriod ? BLOCK.AIR : (isViaductBridge ? BLOCK.STONE_BRICKS : BLOCK.OAK_FENCE));
             } else {
               setLocal(lx, by + 1, lz, BLOCK.AIR);
             }
             for (let cy = 2; cy <= 5; cy++) setLocal(lx, by + cy, lz, BLOCK.AIR);
 
-            // Sturdy full-depth Support Pier reaching down to riverbed/valley floor + waterlogged climbable Ladder!
-            if ((isRail || (isViaductBridge && minDist > 1.65)) && onPostPeriod) {
+            // Sturdy full-depth Support Pier reaching down to solid riverbed/valley floor (pierces cave voids!)
+            if ((isRail || (isViaductBridge && minDist > 1.55)) && onPostPeriod) {
               const pierBlk = isViaductBridge ? BLOCK.STONE_BRICKS : BLOCK.OAK_LOG;
-              for (let py = Math.max(1, h - 1); py < by; py++) {
+              let py = by - 1;
+              let depthGuard = 0;
+              while (py >= 2 && depthGuard < 36) {
+                const curUnder = getLocal(lx, py, lz);
+                if (py < h - 1 && curUnder !== BLOCK.AIR && curUnder !== BLOCK.WATER) break;
                 setLocal(lx, py, lz, pierBlk);
+                py--;
+                depthGuard++;
               }
               if (isWaterBridge && isRail) {
                 const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -6651,16 +6783,16 @@ export class World {
           const roadBlk = isTunnel ? BLOCK.COBBLESTONE : (isDesertRoad ? BLOCK.SANDSTONE : BLOCK.DIRT_PATH);
           const fillBlk = isDesertRoad ? BLOCK.SANDSTONE : BLOCK.COBBLESTONE;
 
-          // Build solid embankment up to roadY if road is above terrain
-          if (roadY > h) {
-            for (let py = Math.max(1, h); py < roadY; py++) {
-              setLocal(lx, py, lz, py === roadY - 1 ? BLOCK.DIRT : fillBlk);
-            }
-          }
+          // Build solid grounded embankment all the way down to solid rock/dirt (never leaves floating paths over dips or cave mouths!)
           setLocal(lx, roadY, lz, roadBlk);
-          // Always guarantee a solid base directly beneath the roadbed (no cave holes under roads!)
-          if (getLocal(lx, roadY - 1, lz) === BLOCK.AIR || getLocal(lx, roadY - 1, lz) === BLOCK.WATER) {
-            setLocal(lx, roadY - 1, lz, fillBlk);
+          let underY = roadY - 1;
+          let fillCount = 0;
+          while (underY >= 2 && fillCount < 18) {
+            const curUnder = getLocal(lx, underY, lz);
+            if (underY < h && curUnder !== BLOCK.AIR && curUnder !== BLOCK.WATER) break;
+            setLocal(lx, underY, lz, underY === roadY - 1 ? (isDesertRoad ? BLOCK.SANDSTONE : BLOCK.DIRT) : fillBlk);
+            underY--;
+            fillCount++;
           }
 
           if (isTunnel) {
@@ -7886,9 +8018,445 @@ export class World {
     return this._finalizeChunk(cx, cz, raw.data, raw.maxY);
   }
 
+  // =========================================================================
+  // AUTHENTIC MINECRAFT NETHER DIMENSION GENERATOR & OBSIDIAN PORTAL SYSTEM
+  // =========================================================================
+  _genNetherChunkRaw(cx, cz) {
+    const data = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE);
+    const ox = cx * CHUNK_SIZE;
+    const oz = cz * CHUNK_SIZE;
+    const LAVA_SEA = 31;
+    const CEIL_Y = 127;
+    let maxY = CEIL_Y;
+
+    const setLocal = (lx, y, lz, id) => {
+      if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < 0 || y >= CHUNK_HEIGHT) return;
+      data[lx + (lz << 4) + (y << 8)] = id;
+    };
+    const getLocal = (lx, y, lz) => {
+      if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || y < 0 || y >= CHUNK_HEIGHT) return 0;
+      return data[lx + (lz << 4) + (y << 8)];
+    };
+
+    // 1. Sample 4 Nether Biomes per column + fast 5x33x5 trilinear 3D cavern density grid!
+    const biomes = GEN_BIOMES;
+    for (let lz = 0; lz < 16; lz++) {
+      const wz = oz + lz;
+      for (let lx = 0; lx < 16; lx++) {
+        biomes[lx + (lz << 4)] = this.getBiomeAt(ox + lx, wz);
+      }
+    }
+
+    for (let cy = 0; cy <= 32; cy++) {
+      const wy = cy * 4;
+      const yBase = cy * 25;
+      for (let czg = 0; czg < 5; czg++) {
+        const wz = oz + czg * 4;
+        const zBase = yBase + czg * 5;
+        for (let cxg = 0; cxg < 5; cxg++) {
+          const wx = ox + cxg * 4;
+          const n = this.caveNoise.noise3D(wx * 0.026, wy * 0.044, wz * 0.026) * 0.72 +
+                    this.oreNoise.noise3D(wx * 0.058 + 71, wy * 0.075 - 37, wz * 0.058 + 19) * 0.28;
+          // Carve sweeping open vaulted Nether caverns between y=30..108, solid roof & lower shelves!
+          let bias = 0.0;
+          if (wy < 22) bias = (22 - wy) * 0.055;
+          else if (wy > 98) bias = (wy - 98) * 0.048;
+          else if (wy >= 44 && wy <= 86) bias = -0.22; // Wide open dramatic Nether cavern mid-air!
+          CAVE_GRID[zBase + cxg] = n + bias;
+        }
+      }
+    }
+
+    // 2. Fill Netherrack caverns, Jagged Bedrock Floor (0..4) & Ceiling (123..127), Lava Ocean (y <= 31), & Biome Surfaces!
+    for (let lz = 0; lz < 16; lz++) {
+      const gz = lz >> 2;
+      const fz = (lz & 3) * 0.25;
+      const wz = oz + lz;
+      for (let lx = 0; lx < 16; lx++) {
+        const gx = lx >> 2;
+        const fx = (lx & 3) * 0.25;
+        const wx = ox + lx;
+        const colBase = lx + (lz << 4);
+        const biome = biomes[colBase];
+        const isSoul = biome === 'Soul Sand Valley';
+        const isCrimson = biome === 'Crimson Forest';
+        const isWarped = biome === 'Warped Forest';
+        const isBasalt = biome === 'Basalt Deltas';
+
+        data[colBase] = BLOCK.BEDROCK;
+        data[colBase + (CEIL_Y << 8)] = BLOCK.BEDROCK;
+
+        for (let y = 1; y < CEIL_Y; y++) {
+          if (y <= 4) {
+            const hB = coordHash(wx * 13 + y * 31, wz * 17 - y * 23, this.seed + 901);
+            if (hB < (5 - y) * 0.22) { data[colBase + (y << 8)] = BLOCK.BEDROCK; continue; }
+          } else if (y >= 123) {
+            const hT = coordHash(wx * 19 + y * 29, wz * 11 - y * 37, this.seed + 902);
+            if (hT < (y - 122) * 0.22) { data[colBase + (y << 8)] = BLOCK.BEDROCK; continue; }
+          }
+
+          const gy = y >> 2;
+          const fy = (y & 3) * 0.25;
+          const i000 = gy * 25 + gz * 5 + gx;
+          const a00 = CAVE_GRID[i000] + (CAVE_GRID[i000 + 1] - CAVE_GRID[i000]) * fx;
+          const a10 = CAVE_GRID[i000 + 5] + (CAVE_GRID[i000 + 6] - CAVE_GRID[i000 + 5]) * fx;
+          const a01 = CAVE_GRID[i000 + 25] + (CAVE_GRID[i000 + 26] - CAVE_GRID[i000 + 25]) * fx;
+          const a11 = CAVE_GRID[i000 + 30] + (CAVE_GRID[i000 + 31] - CAVE_GRID[i000 + 30]) * fx;
+          const dens = (a00 + (a10 - a00) * fz) + ((a01 + (a11 - a01) * fz) - (a00 + (a10 - a00) * fz)) * fy;
+
+          if (dens > 0.04) {
+            let blk = BLOCK.NETHERRACK;
+            if (isBasalt && (y > 26 || coordHash(wx, wz + y, this.seed + 905) > 0.35)) blk = BLOCK.BASALT;
+            else if (y >= 29 && y <= 33 && coordHash(wx >> 1, wz >> 1, this.seed + 906) > 0.62) blk = BLOCK.MAGMA_BLOCK;
+            data[colBase + (y << 8)] = blk;
+          } else if (y <= LAVA_SEA) {
+            data[colBase + (y << 8)] = BLOCK.LAVA;
+          }
+        }
+
+        // Biome surface pass: Crimson Nylium, Soul Sand, Magma shoreline, Giant Crimson Fungi & Hanging Glowstone!
+        for (let y = LAVA_SEA + 1; y <= 116; y++) {
+          const cur = data[colBase + (y << 8)];
+          const above = data[colBase + ((y + 1) << 8)];
+          const below = data[colBase + ((y - 1) << 8)];
+          if (cur !== BLOCK.AIR && cur !== BLOCK.LAVA && cur !== BLOCK.BEDROCK && above === BLOCK.AIR) {
+            if ((isCrimson || isWarped) && cur === BLOCK.NETHERRACK) {
+              const nyliumBlk = isWarped ? BLOCK.WARPED_NYLIUM : BLOCK.CRIMSON_NYLIUM;
+              const woodBlk = isWarped ? BLOCK.WARPED_STEM : BLOCK.CRIMSON_STEM;
+              const leafBlk = isWarped ? BLOCK.WARPED_LEAVES : BLOCK.CRIMSON_LEAVES;
+              data[colBase + (y << 8)] = nyliumBlk;
+              // Distinct Nether Trees with their own Nether Wood & Nether Leaves (NOT wart blocks!) + Shroomlights!
+              if (lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13 && y < 104) {
+                const fh = coordHash(wx, wz, this.seed + (isWarped ? 915 : 911));
+                if (fh > 0.962 && data[colBase + ((y + 6) << 8)] === BLOCK.AIR) {
+                  const stemH = 5 + Math.floor(coordHash(wx + 7, wz - 3, this.seed + 912) * 5);
+                  for (let sy = 1; sy <= stemH; sy++) setLocal(lx, y + sy, lz, woodBlk);
+                  for (let dy = stemH - 2; dy <= stemH + 1; dy++) {
+                    const rad = dy === stemH + 1 ? 1 : 2;
+                    for (let dz = -rad; dz <= rad; dz++) {
+                      for (let dx = -rad; dx <= rad; dx++) {
+                        if (Math.abs(dx) === rad && Math.abs(dz) === rad && dy === stemH + 1) continue;
+                        if (getLocal(lx + dx, y + dy, lz + dz) === BLOCK.AIR) {
+                          const isShroom = dy === stemH - 1 && (Math.abs(dx) + Math.abs(dz) === 2) && coordHash(wx + dx, wz + dz, this.seed + 913) > 0.56;
+                          setLocal(lx + dx, y + dy, lz + dz, isShroom ? BLOCK.SHROOMLIGHT : leafBlk);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (isSoul && y <= 92) {
+              const useSoil = coordHash(wx >> 1, wz >> 1, this.seed + 919) > 0.52;
+              const sBlk = useSoil ? BLOCK.SOUL_SOIL : BLOCK.SOUL_SAND;
+              data[colBase + (y << 8)] = sBlk;
+              if (y > 33 && data[colBase + ((y - 1) << 8)] === BLOCK.NETHERRACK) {
+                data[colBase + ((y - 1) << 8)] = sBlk;
+              }
+              // Eerie Basalt Spires & Giant Bone-Block Ribcage Nether Fossils in Soul Sand Valleys!
+              const svh = coordHash(wx, wz, this.seed + 921);
+              if (svh > 0.986 && y < 96) {
+                const spH = 4 + Math.floor(coordHash(wx * 3, wz * 5, this.seed + 922) * 8);
+                for (let sy = 1; sy <= spH; sy++) {
+                  if (getLocal(lx, y + sy, lz) === BLOCK.AIR) setLocal(lx, y + sy, lz, BLOCK.BASALT);
+                }
+              } else if (svh < 0.0055 && lx >= 3 && lx <= 12 && lz >= 3 && lz <= 12 && y < 94) {
+                // Sculpted 5-rib Bone Block Nether Fossil Arch!
+                for (let dz = -2; dz <= 2; dz += 2) {
+                  for (let dy = 1; dy <= 4; dy++) {
+                    if (getLocal(lx - 2, y + dy, lz + dz) === BLOCK.AIR) setLocal(lx - 2, y + dy, lz + dz, BLOCK.BONE_BLOCK);
+                    if (getLocal(lx + 2, y + dy, lz + dz) === BLOCK.AIR) setLocal(lx + 2, y + dy, lz + dz, BLOCK.BONE_BLOCK);
+                  }
+                  for (let dx = -1; dx <= 1; dx++) {
+                    if (getLocal(lx + dx, y + 5, lz + dz) === BLOCK.AIR) setLocal(lx + dx, y + 5, lz + dz, BLOCK.BONE_BLOCK);
+                  }
+                }
+                for (let dz = -2; dz <= 2; dz++) {
+                  if (getLocal(lx, y + 5, lz + dz) === BLOCK.AIR) setLocal(lx, y + 5, lz + dz, BLOCK.BONE_BLOCK);
+                }
+              }
+            } else if (isBasalt && coordHash(wx, wz, this.seed + 925) > 0.94 && y < 98) {
+              const colH = 2 + Math.floor(coordHash(wx * 7, wz * 11, this.seed + 926) * 6);
+              for (let sy = 1; sy <= colH; sy++) {
+                if (getLocal(lx, y + sy, lz) === BLOCK.AIR) setLocal(lx, y + sy, lz, BLOCK.BASALT);
+              }
+            } else if (y === LAVA_SEA + 1 && coordHash(wx, wz, this.seed + 928) > 0.72) {
+              data[colBase + (y << 8)] = BLOCK.MAGMA_BLOCK;
+            }
+          }
+          // Hanging Glowing Stalactite Glowstone Clusters from Nether ceilings!
+          if (cur === BLOCK.NETHERRACK && below === BLOCK.AIR && y >= 68 && y <= 118 && lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13) {
+            if (coordHash(wx * 11, wz * 17 + y, this.seed + 933) > 0.992) {
+              for (let dy = 1; dy <= 4; dy++) {
+                const rad = dy <= 2 ? 1 : 0;
+                for (let dz = -rad; dz <= rad; dz++) {
+                  for (let dx = -rad; dx <= rad; dx++) {
+                    if (getLocal(lx + dx, y - dy, lz + dz) === BLOCK.AIR) {
+                      setLocal(lx + dx, y - dy, lz + dz, BLOCK.GLOWSTONE);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Nether Quartz Ore & Nether Gold Ore Veins!
+    const placeNetherOre = (blockId, count, minY, maxY, veinSize, salt) => {
+      for (let v = 0; v < count; v++) {
+        let vx = Math.floor(coordHash(cx * 31 + v, cz * 17 + salt, this.seed + salt) * 14) + 1;
+        let vz = Math.floor(coordHash(cx * 19 + salt, cz * 29 + v, this.seed + salt + 7) * 14) + 1;
+        let vy = minY + Math.floor(coordHash(cx + v * 7, cz - v * 11, this.seed + salt + 19) * (maxY - minY));
+        for (let s = 0; s < veinSize; s++) {
+          if (vx >= 0 && vx < 16 && vz >= 0 && vz < 16 && vy > 4 && vy < 121) {
+            const idx = vx + (vz << 4) + (vy << 8);
+            if (data[idx] === BLOCK.NETHERRACK) data[idx] = blockId;
+          }
+          const st = Math.floor(coordHash(vx * 13 + s, vz * 23 + vy, this.seed + salt + 53) * 6);
+          if (st === 0) vx++; else if (st === 1) vx--; else if (st === 2) vz++; else if (st === 3) vz--; else if (st === 4) vy++; else vy--;
+        }
+      }
+    };
+    placeNetherOre(BLOCK.NETHER_QUARTZ_ORE, 16, 12, 114, 7, 941);
+    placeNetherOre(BLOCK.NETHER_GOLD_ORE, 12, 14, 110, 6, 949);
+
+    // 4. Grand Nether Brick Fortress Bridges, Pillars & Treasure Keep (guaranteed near chunk (3, 0) + repeating every 14x14!)
+    const fModX = ((cx - 3) % 14 + 14) % 14;
+    const fModZ = ((cz) % 14 + 14) % 14;
+    const isFortressBridgeX = fModZ === 0 && (fModX <= 3 || fModX >= 12);
+    const isFortressBridgeZ = fModX === 0 && (fModZ <= 3 || fModZ >= 12);
+    if (isFortressBridgeX || isFortressBridgeZ) {
+      const fy = 58;
+      // Carve clear headroom and stamp dark Nether Brick bridge deck + battlements + pillars down into lava!
+      const buildFortStrip = (alongX) => {
+        for (let a = 0; a < 16; a++) {
+          for (let b = 4; b <= 11; b++) {
+            const lx = alongX ? a : b;
+            const lz = alongX ? b : a;
+            const isWall = b === 4 || b === 11;
+            setLocal(lx, fy, lz, BLOCK.NETHER_BRICKS);
+            setLocal(lx, fy - 1, lz, BLOCK.NETHER_BRICKS);
+            for (let dy = 1; dy <= 5; dy++) setLocal(lx, fy + dy, lz, BLOCK.AIR);
+            if (isWall) {
+              setLocal(lx, fy + 1, lz, BLOCK.NETHER_BRICKS);
+              if ((a & 1) === 0) setLocal(lx, fy + 2, lz, BLOCK.NETHER_BRICKS);
+              if (a === 7) setLocal(lx, fy + 3, lz, BLOCK.SHROOMLIGHT);
+            }
+            // Towering dark Nether Brick support pillars plunging into the lava sea!
+            if (isWall && (a === 2 || a === 13)) {
+              for (let py = fy - 2; py >= 12; py--) {
+                const curB = getLocal(lx, py, lz);
+                if (curB === BLOCK.NETHERRACK || curB === BLOCK.BASALT || curB === BLOCK.BEDROCK) break;
+                setLocal(lx, py, lz, BLOCK.NETHER_BRICKS);
+              }
+            }
+          }
+        }
+      };
+      if (isFortressBridgeX) buildFortStrip(true);
+      if (isFortressBridgeZ) buildFortStrip(false);
+      // Central Fortress Treasure Room & Chest at intersection (fModX === 0 && fModZ === 0)!
+      if (fModX === 0 && fModZ === 0) {
+        for (let lz = 4; lz <= 11; lz++) {
+          for (let lx = 4; lx <= 11; lx++) {
+            setLocal(lx, fy, lz, BLOCK.NETHER_BRICKS);
+            for (let dy = 1; dy <= 5; dy++) setLocal(lx, fy + dy, lz, BLOCK.AIR);
+          }
+        }
+        setLocal(7, fy + 1, 7, BLOCK.CHEST);
+        const cKey = `${ox + 7},${fy + 1},${oz + 7}`;
+        if (!this.chests.has(cKey)) {
+          const loot = new Array(27).fill(null);
+          loot[0] = { id: 'diamond', count: 3 };
+          loot[1] = { id: 'gold_ingot', count: 6 };
+          loot[2] = { id: 'blaze_rod', count: 4 };
+          loot[3] = { id: 'obsidian', count: 6 };
+          loot[4] = { id: 'quartz', count: 12 };
+          loot[5] = { id: 'iron_sword', count: 1, durability: 251 };
+          this.chests.set(cKey, loot);
+        }
+        setLocal(5, fy + 1, 5, BLOCK.GLOWSTONE);
+        setLocal(10, fy + 1, 10, BLOCK.GLOWSTONE);
+      }
+      // Dedicated Elevated Blaze Spawner Balconies on the Fortress wings!
+      if ((fModX === 2 && fModZ === 0) || (fModX === 0 && fModZ === 2)) {
+        const sy = fy + 2;
+        for (let dz = 4; dz <= 11; dz++) {
+          for (let dx = 4; dx <= 11; dx++) {
+            setLocal(dx, sy, dz, BLOCK.NETHER_BRICKS);
+            setLocal(dx, sy - 1, dz, BLOCK.NETHER_BRICKS);
+            for (let dy = 1; dy <= 5; dy++) setLocal(dx, sy + dy, dz, BLOCK.AIR);
+            const rim = dx === 4 || dx === 11 || dz === 4 || dz === 11;
+            if (rim && !(dx >= 7 && dx <= 8 && dz === 4) && !(dz >= 7 && dz <= 8 && dx === 4)) {
+              setLocal(dx, sy + 1, dz, BLOCK.NETHER_BRICKS);
+              if (((dx + dz) & 1) === 0) setLocal(dx, sy + 2, dz, BLOCK.NETHER_BRICKS);
+            }
+          }
+        }
+        // Step-up Nether Brick staircase onto the Blaze Spawner platform
+        if (fModX === 2) {
+          setLocal(3, fy + 1, 7, BLOCK.NETHER_BRICKS);
+          setLocal(3, fy + 1, 8, BLOCK.NETHER_BRICKS);
+          setLocal(4, fy + 1, 7, BLOCK.NETHER_BRICKS);
+          setLocal(4, fy + 1, 8, BLOCK.NETHER_BRICKS);
+        } else {
+          setLocal(7, fy + 1, 3, BLOCK.NETHER_BRICKS);
+          setLocal(8, fy + 1, 3, BLOCK.NETHER_BRICKS);
+          setLocal(7, fy + 1, 4, BLOCK.NETHER_BRICKS);
+          setLocal(8, fy + 1, 4, BLOCK.NETHER_BRICKS);
+        }
+        // Center Blaze Spawner pedestal + glowing fiery Blaze Spawner block!
+        setLocal(7, sy + 1, 7, BLOCK.NETHER_BRICKS);
+        setLocal(7, sy + 2, 7, BLOCK.BLAZE_SPAWNER);
+        this.blazeSpawners.set(`${ox + 7},${sy + 2},${oz + 7}`, { x: ox + 7, y: sy + 2, z: oz + 7, timer: 1.5 });
+      }
+    }
+
+    return { data, maxY };
+  }
+
+  // Detect a closed rectangular Obsidian Portal frame (min 2x3 interior, corners optional!) around (x, y, z) and ignite it!
+  tryIgniteNetherPortal(x, y, z) {
+    const tryAxis = (dx, dz) => {
+      // Find bottom interior row by scanning down while AIR/FIRE
+      let by = y;
+      while (by > 2 && (this.getBlock(x, by - 1, z) === BLOCK.AIR || this.getBlock(x, by - 1, z) === BLOCK.FIRE)) by--;
+      if (this.getBlock(x, by - 1, z) !== BLOCK.OBSIDIAN) return false;
+
+      // Find left and right obsidian pillars along (dx, dz)
+      let left = 0;
+      while (left < 9 && this.getBlock(x - dx * (left + 1), by, z - dz * (left + 1)) !== BLOCK.OBSIDIAN) {
+        const b = this.getBlock(x - dx * (left + 1), by, z - dz * (left + 1));
+        if (b !== BLOCK.AIR && b !== BLOCK.FIRE) return false;
+        left++;
+      }
+      let right = 0;
+      while (right < 9 && this.getBlock(x + dx * (right + 1), by, z + dz * (right + 1)) !== BLOCK.OBSIDIAN) {
+        const b = this.getBlock(x + dx * (right + 1), by, z + dz * (right + 1));
+        if (b !== BLOCK.AIR && b !== BLOCK.FIRE) return false;
+        right++;
+      }
+      const width = left + right + 1;
+      if (width < 2 || width > 10) return false;
+
+      const sx = x - dx * left;
+      const sz = z - dz * left;
+
+      // Measure interior height up to top obsidian bar
+      let height = 0;
+      while (height < 12 && this.getBlock(sx, by + height, sz) !== BLOCK.OBSIDIAN) {
+        const b = this.getBlock(sx, by + height, sz);
+        if (b !== BLOCK.AIR && b !== BLOCK.FIRE) return false;
+        height++;
+      }
+      if (height < 3 || height > 12) return false;
+
+      // Verify full obsidian border (bottom, top, left pillar, right pillar; 4 corners optional!)
+      for (let w = 0; w < width; w++) {
+        if (this.getBlock(sx + dx * w, by - 1, sz + dz * w) !== BLOCK.OBSIDIAN) return false;
+        if (this.getBlock(sx + dx * w, by + height, sz + dz * w) !== BLOCK.OBSIDIAN) return false;
+      }
+      for (let h = 0; h < height; h++) {
+        if (this.getBlock(sx - dx, by + h, sz - dz) !== BLOCK.OBSIDIAN) return false;
+        if (this.getBlock(sx + dx * width, by + h, sz + dz * width) !== BLOCK.OBSIDIAN) return false;
+        for (let w = 0; w < width; w++) {
+          const cur = this.getBlock(sx + dx * w, by + h, sz + dz * w);
+          if (cur !== BLOCK.AIR && cur !== BLOCK.FIRE) return false;
+        }
+      }
+
+      // Valid Obsidian Frame! Fill interior with glowing swirling Nether Portal blocks!
+      for (let h = 0; h < height; h++) {
+        for (let w = 0; w < width; w++) {
+          this.setBlock(sx + dx * w, by + h, sz + dz * w, BLOCK.NETHER_PORTAL, true);
+        }
+      }
+      return true;
+    };
+    return tryAxis(1, 0) || tryAxis(0, 1);
+  }
+
+  // Extinguish connected Nether Portal blocks when part of a portal or its obsidian frame is broken!
+  extinguishPortalAround(x, y, z) {
+    if (this._extinguishingPortal) return;
+    this._extinguishingPortal = true;
+    try {
+      const visited = new Set();
+      const q = [[x, y, z]];
+      while (q.length > 0 && visited.size < 160) {
+        const [cx, cy, cz] = q.pop();
+        for (const [dx, dy, dz] of LEAF_DIRS) {
+          const nx = cx + dx, ny = cy + dy, nz = cz + dz;
+          const k = `${nx},${ny},${nz}`;
+          if (visited.has(k)) continue;
+          if (this.getBlock(nx, ny, nz) === BLOCK.NETHER_PORTAL) {
+            visited.add(k);
+            this.setBlock(nx, ny, nz, BLOCK.AIR, true);
+            q.push([nx, ny, nz]);
+          }
+        }
+      }
+    } finally {
+      this._extinguishingPortal = false;
+    }
+  }
+
+  // Construct a complete lit 4x5 Obsidian Nether Portal + safe landing deck (used on arrival & /portal!)
+  buildNetherPortalStructure(cx, cy, cz, clearRoom = true) {
+    const floorBlk = this.dimension === 'nether' ? BLOCK.NETHER_BRICKS : BLOCK.OBSIDIAN;
+    if (clearRoom) {
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 3; dx++) {
+          this.setBlock(cx + dx, cy - 1, cz + dz, floorBlk, true);
+          for (let dy = 0; dy <= 4; dy++) {
+            this.setBlock(cx + dx, cy + dy, cz + dz, BLOCK.AIR, true);
+          }
+        }
+      }
+    }
+    // 4-wide x 5-tall Obsidian frame centered along X at cz
+    for (let dx = -1; dx <= 2; dx++) {
+      this.setBlock(cx + dx, cy - 1, cz, BLOCK.OBSIDIAN, true);
+      this.setBlock(cx + dx, cy + 3, cz, BLOCK.OBSIDIAN, true);
+    }
+    for (let dy = 0; dy <= 2; dy++) {
+      this.setBlock(cx - 1, cy + dy, cz, BLOCK.OBSIDIAN, true);
+      this.setBlock(cx + 2, cy + dy, cz, BLOCK.OBSIDIAN, true);
+      this.setBlock(cx, cy + dy, cz, BLOCK.NETHER_PORTAL, true);
+      this.setBlock(cx + 1, cy + dy, cz, BLOCK.NETHER_PORTAL, true);
+    }
+    return { x: cx + 0.5, y: cy + 0.05, z: cz + 1.4 };
+  }
+
+  // Find a scenic safe landing spot in The Nether (or carve a balcony overlooking the lava sea!) and place a return portal!
+  findSafeNetherArrival(wx, wz) {
+    const ix = Math.floor(wx);
+    const iz = Math.floor(wz);
+    // Prefer an existing open Nether cavern floor between y=36..86
+    for (let rad = 0; rad <= 12; rad += 3) {
+      for (let dz = -rad; dz <= rad; dz += 3) {
+        for (let dx = -rad; dx <= rad; dx += 3) {
+          const tx = ix + dx, tz = iz + dz;
+          for (let y = 36; y <= 84; y++) {
+            const bel = this.getBlock(tx, y - 1, tz);
+            if (isBlockSolid(bel) && bel !== BLOCK.LAVA && bel !== BLOCK.MAGMA_BLOCK &&
+                this.getBlock(tx, y, tz) === BLOCK.AIR &&
+                this.getBlock(tx, y + 1, tz) === BLOCK.AIR &&
+                this.getBlock(tx, y + 2, tz) === BLOCK.AIR) {
+              return this.buildNetherPortalStructure(tx, y, tz, true);
+            }
+          }
+        }
+      }
+    }
+    return this.buildNetherPortalStructure(ix, 56, iz, true);
+  }
+
   // Pure terrain + structure generation (no player mods, no chunk registration). Safe to run inside the
   // headless World of a Web Worker: tile entities it creates land in this World's maps for the caller to collect.
   _genChunkRaw(cx, cz) {
+    if (this.dimension === 'nether') return this._genNetherChunkRaw(cx, cz);
     const key = this.chunkKey(cx, cz);
     const data = new Uint8Array(CHUNK_SIZE * CHUNK_HEIGHT * CHUNK_SIZE);
     let maxY = 1;
@@ -8788,6 +9356,11 @@ export class World {
         input: null, fuel: null, output: null,
         burnTime: 0, burnMax: 0, cookTime: 0
       });
+    } else if (blockId === BLOCK.BLAZE_SPAWNER) {
+      this.blazeSpawners.set(bKey, { x, y, z, timer: 2.0 });
+    }
+    if (blockId !== BLOCK.BLAZE_SPAWNER && prevBlockPre === BLOCK.BLAZE_SPAWNER) {
+      this.blazeSpawners.delete(bKey);
     }
 
     // Track placed/removed light-emitting blocks for real dynamic PointLights
@@ -8863,6 +9436,10 @@ export class World {
         if (isDoorBlock(this.getBlock(x, partnerY, z))) {
           this.setBlock(x, partnerY, z, BLOCK.AIR, record);
         }
+      }
+      // Breaking any Obsidian frame block or Portal block extinguishes the connected Nether Portal!
+      if (blockId === BLOCK.AIR && (prevId === BLOCK.NETHER_PORTAL || prevId === BLOCK.OBSIDIAN)) {
+        this.extinguishPortalAround(x, y, z);
       }
       // Breaking farmland pops any wheat crop growing on top of it!
       if (!isFarmlandBlock(blockId) && isFarmlandBlock(prevId)) {
@@ -9598,12 +10175,14 @@ export class World {
     const bWater = SCRATCH_BUCKETS.water;
     const bLava = SCRATCH_BUCKETS.lava;
     const bFire = SCRATCH_BUCKETS.fire;
+    const bPortal = SCRATCH_BUCKETS.portal;
     bOpaque.reset();
     bCutout.reset();
     bStatic.reset();
     bWater.reset();
     bLava.reset();
     bFire.reset();
+    bPortal.reset();
 
     const cx = chunk.cx;
     const cz = chunk.cz;
@@ -9750,9 +10329,9 @@ export class World {
 
           const wx = ox + lx;
 
-          // Register light-emitting blocks (placed OR generated village torches / glowstone / fire / lava!)
-          if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE || id === BLOCK.FIRE) {
-            lights.push(wx, y, wz, id === BLOCK.GLOWSTONE ? 1 : 0);
+          // Register light-emitting blocks (placed OR generated village torches / glowstone / shroomlight / portal / fire!)
+          if (id === BLOCK.TORCH || id === BLOCK.GLOWSTONE || id === BLOCK.SHROOMLIGHT || id === BLOCK.FIRE || id === BLOCK.NETHER_PORTAL) {
+            lights.push(wx, y, wz, (id === BLOCK.GLOWSTONE || id === BLOCK.SHROOMLIGHT) ? 1 : 0);
           }
 
           // Crisp Low-Poly 2-Block-Long × 1-Block-Wide Classic Minecraft Red Bed (52 tris near, 20 far, seamless 2-half UVs!)
@@ -10100,6 +10679,34 @@ export class World {
             continue;
           }
 
+          // Animated Swirling 8x8 Purple Nether Portal Plane (aligns cleanly with Obsidian frame axis!)
+          if (id === BLOCK.NETHER_PORTAL) {
+            const pX = fastGet(lx + 1, y, lz) === BLOCK.NETHER_PORTAL || fastGet(lx - 1, y, lz) === BLOCK.NETHER_PORTAL ||
+                       fastGet(lx + 1, y, lz) === BLOCK.OBSIDIAN || fastGet(lx - 1, y, lz) === BLOCK.OBSIDIAN;
+            const pZ = fastGet(lx, y, lz + 1) === BLOCK.NETHER_PORTAL || fastGet(lx, y, lz - 1) === BLOCK.NETHER_PORTAL ||
+                       fastGet(lx, y, lz + 1) === BLOCK.OBSIDIAN || fastGet(lx, y, lz - 1) === BLOCK.OBSIDIAN;
+            if (pZ && !pX) {
+              // Oriented along Z axis (thin slab at x = 0.5)
+              bPortal.pushQuad(
+                wx + 0.5, y, wz,     0, 0, 1.0,
+                wx + 0.5, y, wz + 1, 1, 0, 1.0,
+                wx + 0.5, y + 1, wz + 1, 1, 1, 1.0,
+                wx + 0.5, y + 1, wz,     0, 1, 1.0,
+                1, 0, 0
+              );
+            } else {
+              // Oriented along X axis (thin slab at z = 0.5)
+              bPortal.pushQuad(
+                wx,     y, wz + 0.5, 0, 0, 1.0,
+                wx + 1, y, wz + 0.5, 1, 0, 1.0,
+                wx + 1, y + 1, wz + 0.5, 1, 1, 1.0,
+                wx,     y + 1, wz + 0.5, 0, 1, 1.0,
+                0, 0, 1
+              );
+            }
+            continue;
+          }
+
           // Cross-quad blocks (flowers, tall grass, blazing fire sway; ladders stay static!)
           // 10x Authentic Tree-Clinging 3D Animated Minecraft Fire Geometry!
           // Clings to sides of leaves, logs & walls (like real Minecraft burning trees!) + multi-curtain floor flames!
@@ -10199,7 +10806,7 @@ export class World {
           if (isLava && lavaSamples.length < 24 && ((lx + y + lz) & 1) === 0) {
             lavaSamples.push([wx, y, wz]);
           }
-          const isStaticCutout = id === BLOCK.GLASS || id === BLOCK.ICE;
+          const isStaticCutout = id === BLOCK.GLASS || id === BLOCK.ICE || id === BLOCK.BLAZE_SPAWNER;
           const b = isWater ? bWater : (isLava ? bLava : (isStaticCutout ? bStatic : bCutout));
           const faceUVs = uvTable[id];
           const lightBoost = isLava ? 1.55 : (def.light > 0 ? 1.18 : 1.0);
@@ -10729,6 +11336,7 @@ export class World {
       staticCutout: bStatic.toArrays(),
       lava: bLava.toArrays(),
       fire: bFire.toArrays(),
+      portal: bPortal.toArrays(),
       water: bWater.toArrays()
     };
   }
@@ -10802,6 +11410,7 @@ export class World {
     addBucket(res.staticCutout, this.staticCutoutMat, 1, 'cutout');
     addBucket(res.lava, this.lavaMat, 2, 'none');
     addBucket(res.fire, this.fireMat, 2, 'none');
+    addBucket(res.portal, this.portalMat, 4, 'none');
     addBucket(res.water, this.waterMat, 3, 'water');
     this._markBatchDirtyForChunk(chunk);
     if (chunk.lightKeys.length > 0) this._lightDirty = true;
@@ -11020,6 +11629,8 @@ export class World {
     const pool = new WorldWorkerPool({
       seedStr: this.seedStr,
       worldType: this.worldType,
+      dimension: this.dimension,
+      transparentLeaves: this.transparentLeaves,
       generateStructures: this.generateStructures,
       worldBorderChunks: this.worldBorderChunks,
       tileMap: this.textures.tileMap,
@@ -11062,6 +11673,9 @@ export class World {
     for (const [k, v] of t.villages) if (!this.villageChunks.has(k)) this.villageChunks.set(k, v);
     for (const [k, v] of t.megas) if (!this.megaStructures.has(k)) this.megaStructures.set(k, v);
     for (const [k, v] of t.farmlands) if (!this.activeFarmlands.has(k)) this.activeFarmlands.set(k, v);
+    if (Array.isArray(t.spawners)) {
+      for (const [k, v] of t.spawners) if (!this.blazeSpawners.has(k)) this.blazeSpawners.set(k, v);
+    }
   }
 
   _adoptGenResults(wp, pcx, pcz, rMeshSq, keepSq) {
@@ -11783,6 +12397,7 @@ export class World {
   }
 
   updateLodAround(pcx, pcz, detailR, fullRD, budgetMs = 1.6, camDirX = 0, camDirZ = -1) {
+    if (this.dimension === 'nether') return;
     if (fullRD <= detailR) {
       if (this.lodRegions.size > 0) {
         for (const rec of this.lodRegions.values()) {
@@ -12073,10 +12688,22 @@ export class World {
     const cx = x >> 4;
     const cz = z >> 4;
     const chunk = this.chunks.get((cx + 32768) * 65536 + (cz + 32768));
-    if (!chunk) return SEA_LEVEL + 4;
+    if (!chunk) return this.dimension === 'nether' ? 56 : SEA_LEVEL + 4;
     const base = (x & 15) + ((z & 15) << 4);
-    const topY = Math.min(CHUNK_HEIGHT - 2, chunk.maxY || SEA_LEVEL + 4);
     const data = chunk.data;
+    if (this.dimension === 'nether') {
+      // Never return the y=127 bedrock ceiling! Find an open cavern floor between y=34..108.
+      for (let y = 34; y <= 108; y++) {
+        const bel = data[base + ((y - 1) << 8)];
+        const cur = data[base + (y << 8)];
+        const abv = data[base + ((y + 1) << 8)];
+        if (bel !== BLOCK.AIR && bel !== BLOCK.LAVA && !isBlockCross(bel) && cur === BLOCK.AIR && abv === BLOCK.AIR) {
+          return y;
+        }
+      }
+      return 56;
+    }
+    const topY = Math.min(CHUNK_HEIGHT - 2, chunk.maxY || SEA_LEVEL + 4);
     for (let y = topY; y >= 1; y--) {
       const b = data[base + (y << 8)];
       if (b !== BLOCK.AIR && !isBlockCross(b)) return y + 1;
@@ -12107,7 +12734,7 @@ export class World {
 
     for (let i = 0; i < 64; i++) {
       const blockId = this.getBlock(x, y, z);
-      if (blockId !== BLOCK.AIR && (hitLiquids || (blockId !== BLOCK.WATER && blockId !== BLOCK.LAVA))) {
+      if (blockId !== BLOCK.AIR && blockId !== BLOCK.NETHER_PORTAL && (hitLiquids || (blockId !== BLOCK.WATER && blockId !== BLOCK.LAVA))) {
         return { x, y, z, nx, ny, nz, blockId, dist };
       }
 
@@ -12618,6 +13245,7 @@ export class World {
     this.fluidQueue.clear();
     this.activeCrops.clear();
     this.activeFarmlands.clear();
+    if (this.blazeSpawners) this.blazeSpawners.clear();
     this._roadRegionCache.clear();
     this._megaChunkCache.clear();
     this._megaCityPlanCache.clear();

@@ -38,10 +38,17 @@ function setEmit(id, r, g, b) {
 }
 setEmit(BLOCK.TORCH, 15, 11, 5);
 setEmit(BLOCK.GLOWSTONE, 15, 14, 9);
+setEmit(BLOCK.SHROOMLIGHT, 15, 12, 6);
 setEmit(BLOCK.LAVA, 15, 6, 2);
+setEmit(BLOCK.MAGMA_BLOCK, 11, 4, 1);
+setEmit(BLOCK.NETHER_PORTAL, 7, 2, 10);
+setEmit(BLOCK.BLAZE_SPAWNER, 14, 7, 2);
+setEmit(BLOCK.WARPED_LEAVES, 1, 5, 6);
 setEmit(BLOCK.FIRE, 15, 8, 3);
 setEmit(BLOCK.DIAMOND_BLOCK, 3, 13, 15); // Luminous crystalline cyan-blue radiance (matches RTX showcase!)
 setEmit(BLOCK.DIAMOND_ORE, 3, 11, 14);   // Glowing cyan diamond crystal veins in dark caves!
+setEmit(BLOCK.NETHER_QUARTZ_ORE, 8, 8, 9);
+setEmit(BLOCK.NETHER_GOLD_ORE, 11, 8, 2);
 setEmit(BLOCK.GOLD_ORE, 11, 9, 2);       // Warm gleaming gold veins!
 setEmit(BLOCK.IRON_ORE, 9, 7, 5);        // Warm metallic iron ore shimmer!
 setEmit(BLOCK.COAL_ORE, 6, 5, 5);        // Subtle warm mineral coal ore glint!
@@ -110,9 +117,9 @@ setBounce(BLOCK.GOLD_BLOCK, 14, 11, 4);
 setBounce(BLOCK.DIAMOND_BLOCK, 5, 13, 14);
 setBounce(BLOCK.IRON_BLOCK, 11, 11, 12);
 
-// Leaf & water translucent attenuation lookup (lets filtered dappled sunlight pass through canopies & water!)
+// Leaf & water translucent attenuation lookup (1 = leaves/ice, 2 = water gentle attenuation!)
 const ATTEN_TABLE = new Uint8Array(256);
-ATTEN_TABLE[BLOCK.WATER] = 1;
+ATTEN_TABLE[BLOCK.WATER] = 2;
 ATTEN_TABLE[BLOCK.ICE] = 1;
 ATTEN_TABLE[BLOCK.OAK_LEAVES] = 1;
 ATTEN_TABLE[BLOCK.BIRCH_LEAVES] = 1;
@@ -120,6 +127,8 @@ ATTEN_TABLE[BLOCK.SPRUCE_LEAVES] = 1;
 ATTEN_TABLE[BLOCK.ACACIA_LEAVES] = 1;
 ATTEN_TABLE[BLOCK.JUNGLE_LEAVES] = 1;
 ATTEN_TABLE[BLOCK.CHERRY_LEAVES] = 1;
+ATTEN_TABLE[BLOCK.CRIMSON_LEAVES] = 1;
+ATTEN_TABLE[BLOCK.WARPED_LEAVES] = 1;
 
 export class VoxelGIVolume {
   constructor() {
@@ -178,7 +187,7 @@ export class VoxelGIVolume {
           if (transTable[bid] === 0) {
             OPAQUE_BUF[idx] = 2;
           } else if (ATTEN_TABLE[bid]) {
-            OPAQUE_BUF[idx] = 1;
+            OPAQUE_BUF[idx] = ATTEN_TABLE[bid] === 2 ? 3 : 1;
           }
           if (EMIT_FLAG[bid]) {
             foundEmitter = true;
@@ -200,7 +209,7 @@ export class VoxelGIVolume {
         if (bid !== 0) {
           const idx = yStr + gx;
           if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
-          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = ATTEN_TABLE[bid] === 2 ? 3 : 1;
           if (EMIT_FLAG[bid]) {
             foundEmitter = true;
             const eOff = bid * 3;
@@ -216,7 +225,7 @@ export class VoxelGIVolume {
         if (bid !== 0) {
           const idx = yStr + 17 * PAD_W + gx;
           if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
-          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = ATTEN_TABLE[bid] === 2 ? 3 : 1;
           if (EMIT_FLAG[bid]) {
             foundEmitter = true;
             const eOff = bid * 3;
@@ -236,7 +245,7 @@ export class VoxelGIVolume {
         let bid = fastGet(-1, y, lz);
         if (bid !== 0) {
           if (transTable[bid] === 0) OPAQUE_BUF[zStr] = 2;
-          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[zStr] = 1;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[zStr] = ATTEN_TABLE[bid] === 2 ? 3 : 1;
           if (EMIT_FLAG[bid]) {
             foundEmitter = true;
             const eOff = bid * 3;
@@ -252,7 +261,7 @@ export class VoxelGIVolume {
         if (bid !== 0) {
           const idx = zStr + 17;
           if (transTable[bid] === 0) OPAQUE_BUF[idx] = 2;
-          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = 1;
+          else if (ATTEN_TABLE[bid]) OPAQUE_BUF[idx] = ATTEN_TABLE[bid] === 2 ? 3 : 1;
           if (EMIT_FLAG[bid]) {
             foundEmitter = true;
             const eOff = bid * 3;
@@ -480,6 +489,10 @@ export class VoxelGIVolume {
           if (op === 1) {
             s = s > 2 ? s - 2 : 0;
             if (s <= 0) break;
+          } else if (op === 3) {
+            // Gentle smooth water skylight transmission (Beer-Lambert in waterMat handles deep absorption cleanly,
+            // preventing harsh 1-block underwater banding & dark patches!)
+            if ((y & 1) === 0 && s > 7) s--;
           }
           SKY_BUF[idx] = s;
         }
@@ -502,7 +515,8 @@ export class VoxelGIVolume {
         for (let y = hMinus1 - 1; y >= 1; y--) {
           const idx = y * SLICE_STRIDE + baseCell;
           const op0 = OPAQUE_BUF[idx];
-          if (op0 === 2) continue;
+          // Skip solid blocks AND water columns (prevents false sky=15 boost along underwater chunk borders!)
+          if (op0 === 2 || op0 === 3) continue;
           const curSky = SKY_BUF[idx];
           if (curSky >= 14) continue;
           let att = op0 === 1 ? 1 : 0;
@@ -511,7 +525,7 @@ export class VoxelGIVolume {
             const nz = side === 2 ? -d : (side === 3 ? 15 + d : i);
             const bid = fastGet(nx, y, nz);
             if (bid !== 0) {
-              if (transTable[bid] === 0) break;
+              if (transTable[bid] === 0 || ATTEN_TABLE[bid] === 2) break;
               if (ATTEN_TABLE[bid]) att++;
             }
             const cand = 15 - (d - 1 + att);
@@ -522,7 +536,7 @@ export class VoxelGIVolume {
               topOpaque = -1;
               for (let sy = hMinus1; sy >= 0; sy--) {
                 const sb = fastGet(nx, sy, nz);
-                if (sb !== 0 && transTable[sb] === 0) { topOpaque = sy; break; }
+                if (sb !== 0 && (transTable[sb] === 0 || ATTEN_TABLE[sb] === 2)) { topOpaque = sy; break; }
               }
               NBR_SKY_TOP[cSlot] = topOpaque;
             }

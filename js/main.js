@@ -121,7 +121,12 @@ class BlockCraftGame {
     const recoverDisplayAndTextures = (fullReset = false) => {
       this.lastTime = performance.now();
       const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
-      if (this._glContextLost || (gl && gl.isContextLost && gl.isContextLost())) return;
+      if (gl && gl.isContextLost && gl.isContextLost()) return;
+      // Auto-heal _glContextLost if browser restored context silently during app-switch!
+      if (this._glContextLost && gl && (!gl.isContextLost || !gl.isContextLost())) {
+        this._glContextLost = false;
+        fullReset = true;
+      }
 
       // 1. Inspect every tracked offscreen CanvasTexture & restore CPU pixel snapshots if iOS/iPadOS evicted them!
       let restoredAny = false;
@@ -132,8 +137,8 @@ class BlockCraftGame {
         atlasRestored = res.atlasRestored;
       }
 
-      // 2. Only tear down & rebuild HDR PostFX render targets on real context restore or if an FBO is actually unhealthy!
-      if (this.postfx && (fullReset || !this.postfx.isHealthy || !this.postfx.isHealthy())) {
+      // 2. Rebuild HDR PostFX render targets cleanly on resume/restore so evicted iOS/Safari FBOs NEVER render black!
+      if (this.postfx && (fullReset || restoredAny || !this.postfx.isHealthy || !this.postfx.isHealthy())) {
         this.postfx.resetTargets();
       }
 
@@ -212,7 +217,8 @@ class BlockCraftGame {
         }
       } else if (document.visibilityState === 'visible') {
         this.lastTime = performance.now();
-        scheduleResumeResize(false);
+        // Always rebuild PostFX FBOs & verify textures when returning from background (prevents black screen on iPad/Safari!)
+        scheduleResumeResize(true);
       }
     });
     this.onResize();
@@ -254,10 +260,10 @@ class BlockCraftGame {
       if (sh === 'high') return farLod ? 1.0 : 1.1;
       return farLod ? 1.05 : 1.2;
     }
-    if (sh === 'low') return 1.1;
-    if (sh === 'medium') return 1.15;
-    if (sh === 'high') return 1.25;
-    return 1.35;
+    if (sh === 'low') return 1.05;
+    if (sh === 'medium') return 1.1;
+    if (sh === 'high') return 1.15;
+    return 1.25;
   }
 
   onResize() {
@@ -336,9 +342,19 @@ class BlockCraftGame {
       if (this.settings.adaptiveQuality === false) this.postfx.setRenderScale(1.0);
     }
 
+    if (this.textures && this.textures.redrawLeafTiles8x8) {
+      const tLeaves = this.settings.transparentLeaves !== false;
+      if (this.textures.transparentLeaves !== tLeaves) {
+        this.textures.redrawLeafTiles8x8(tLeaves);
+      }
+    }
     if (this.world) {
       this.world.renderDistance = this.settings.renderDistance;
       this.world.setShaderMode(sh);
+      const tLeaves = this.settings.transparentLeaves !== false;
+      if (this.world.setTransparentLeaves && this.world.transparentLeaves !== tLeaves) {
+        this.world.setTransparentLeaves(tLeaves);
+      }
     }
     if (this.sky) {
       this.sky.setRenderDistance(this.settings.renderDistance);
@@ -425,7 +441,7 @@ class BlockCraftGame {
     this.player = null;
   }
 
-  async startNewWorld({ name, mode, worldType, seed, allowCheats = false, difficulty = 'normal', mobSpawnRate = 1.0, hungerRate = 1.0, farmSpeed = 1.0, generateStructures = true, bonusChest = false, worldBorderEnabled = false, worldBorderChunks = 16 }) {
+  async startNewWorld({ name, mode, worldType, seed, allowCheats = false, difficulty = 'normal', mobSpawnRate = 1.0, hungerRate = 1.0, farmSpeed = 1.0, generateStructures = true, bonusChest = false, keepInventory = false, worldBorderEnabled = false, worldBorderChunks = 16 }) {
     if (this._loadingWorld) return;
     this.sound.unlock();
     const id = 'w_' + Date.now();
@@ -442,9 +458,14 @@ class BlockCraftGame {
       farmSpeed: typeof farmSpeed === 'number' && Number.isFinite(farmSpeed) ? farmSpeed : 1.0,
       generateStructures: generateStructures !== false,
       bonusChest: Boolean(bonusChest),
+      keepInventory: Boolean(keepInventory),
       worldBorderEnabled: Boolean(worldBorderEnabled),
       worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(worldBorderChunks) || 512))),
       worldSpawn: null,
+      dimension: 'overworld',
+      overworldData: null,
+      netherData: null,
+      overworldReturnPos: null,
       guestStates: {}
     };
     await this.initGameSession(this.worldMeta, null);
@@ -472,9 +493,14 @@ class BlockCraftGame {
       farmSpeed: typeof data.farmSpeed === 'number' && Number.isFinite(data.farmSpeed) ? data.farmSpeed : (typeof this.settings.farmSpeed === 'number' ? this.settings.farmSpeed : 1.0),
       generateStructures: data.generateStructures !== false,
       bonusChest: Boolean(data.bonusChest),
+      keepInventory: data.keepInventory !== undefined ? Boolean(data.keepInventory) : Boolean(this.settings.keepInventory),
       worldBorderEnabled: Boolean(data.worldBorderEnabled),
       worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(data.worldBorderChunks) || 512))),
       worldSpawn: data.worldSpawn || null,
+      dimension: data.dimension === 'nether' ? 'nether' : 'overworld',
+      overworldData: data.overworldData || null,
+      netherData: data.netherData || null,
+      overworldReturnPos: data.overworldReturnPos || null,
       guestStates: (data.guestStates && typeof data.guestStates === 'object') ? data.guestStates : {}
     };
     await this.initGameSession(this.worldMeta, data);
@@ -590,10 +616,116 @@ class BlockCraftGame {
     return true;
   }
 
+  setKeepInventory(val, silent = false) {
+    const enabled = Boolean(val);
+    if (!this.worldMeta) this.worldMeta = {};
+    this.worldMeta.keepInventory = enabled;
+    this.settings.keepInventory = enabled;
+    saveSettings(this.settings);
+    if (this.running) this.saveCurrentWorld(false);
+    if (this.ui) {
+      this.ui.syncWorldRulesUI(this.worldMeta);
+      if (!silent) {
+        this.ui.addChatMessage(`Keep Inventory set to ${enabled ? 'ON' : 'OFF'}`);
+        this.ui.toast(`Keep Inventory: ${enabled ? 'ON' : 'OFF'}`);
+      }
+    }
+    return true;
+  }
+
   async deleteSavedWorld(id) {
     await deleteWorld(id);
     await this.refreshWorldList();
     this.ui.toast('World deleted');
+  }
+
+  _captureWorldState() {
+    if (!this.world) return null;
+    return {
+      modifiedBlocks: Array.from(this.world.modifiedBlocks.entries()),
+      chests: Array.from(this.world.chests.entries()),
+      furnaces: Array.from(this.world.furnaces.entries()),
+      doorStates: Array.from(this.world.doorStates.entries()),
+      gateStates: Array.from(this.world.gateStates.entries()),
+      ladderStates: Array.from(this.world.ladderStates.entries()),
+      waterloggedLadders: Array.from(this.world.waterloggedLadders),
+      stairStates: Array.from(this.world.stairStates.entries())
+    };
+  }
+
+  _restoreWorldState(state) {
+    if (!state || !this.world) return;
+    if (Array.isArray(state.modifiedBlocks)) {
+      const mbMap = this.world.modifiedBlocks;
+      for (const [k, v] of state.modifiedBlocks) {
+        mbMap.set(k, v);
+        const c1 = k.indexOf(',');
+        const c2 = k.indexOf(',', c1 + 1);
+        this.world.indexModifiedBlock(+k.slice(0, c1), +k.slice(c1 + 1, c2), +k.slice(c2 + 1), v);
+      }
+    }
+    if (Array.isArray(state.modifiedBlocksFlat)) {
+      const flat = state.modifiedBlocksFlat;
+      const mbMap = this.world.modifiedBlocks;
+      for (let i = 0; i + 3 < flat.length; i += 4) {
+        const mx = flat[i], my = flat[i + 1], mz = flat[i + 2], v = flat[i + 3];
+        mbMap.set(`${mx},${my},${mz}`, v);
+        this.world.indexModifiedBlock(mx, my, mz, v);
+      }
+    }
+    if (Array.isArray(state.chests)) {
+      for (const [k, v] of state.chests) this.world.chests.set(k, v);
+    }
+    if (Array.isArray(state.furnaces)) {
+      for (const [k, v] of state.furnaces) this.world.furnaces.set(k, v);
+    }
+    if (Array.isArray(state.doorStates)) {
+      for (const [k, v] of state.doorStates) this.world.doorStates.set(k, v);
+    }
+    if (Array.isArray(state.gateStates)) {
+      for (const [k, v] of state.gateStates) this.world.gateStates.set(k, v);
+    }
+    if (Array.isArray(state.ladderStates)) {
+      for (const [k, v] of state.ladderStates) this.world.ladderStates.set(k, v);
+    }
+    if (Array.isArray(state.waterloggedLadders)) {
+      for (const k of state.waterloggedLadders) this.world.waterloggedLadders.add(k);
+    }
+    if (Array.isArray(state.stairStates)) {
+      for (const [k, v] of state.stairStates) this.world.stairStates.set(k, v);
+    }
+  }
+
+  _wireWorldCallbacks() {
+    if (!this.world) return;
+    // Wire fluid mixing (Obsidian/Cobblestone/Stone steam fizz) & Fire-to-TNT ignition!
+    this.world.onFluidMix = (fx, fy, fz, resBlockId) => {
+      if (this.sound && this.sound.playFizz) this.sound.playFizz();
+      const def = getBlockDef(resBlockId);
+      if (this.effects && def) this.effects.spawnBlockBreak(fx, fy, fz, def);
+    };
+    this.world.onFireIgniteTnt = (tx, ty, tz) => {
+      this.igniteTnt(tx, ty, tz, 2.6);
+    };
+    this.world.onTorchPop = (tx, ty, tz) => {
+      if (this.entities) this.entities.spawnDrop('torch', 1, tx + 0.5, ty + 0.4, tz + 0.5);
+    };
+    // Wire natural leaf decay particles & authentic apple/stick drops!
+    this.world.onLeafDecay = (lx, ly, lz, leafBlockId) => {
+      const def = getBlockDef(leafBlockId);
+      if (this.effects && def && this.player) {
+        const d2 = (lx - this.player.pos.x) ** 2 + (ly - this.player.pos.y) ** 2 + (lz - this.player.pos.z) ** 2;
+        if (d2 < 32 * 32) this.effects.spawnBlockBreak(lx, ly, lz, def);
+      }
+      if (this.entities) {
+        const r = Math.random();
+        if (leafBlockId === BLOCK.OAK_LEAVES && r < 0.06) {
+          this.entities.spawnDrop('apple', 1, lx + 0.5, ly + 0.4, lz + 0.5);
+        } else if (r < 0.13) {
+          this.entities.spawnDrop('stick', 1, lx + 0.5, ly + 0.4, lz + 0.5);
+        }
+      }
+    };
   }
 
   async initGameSession(meta, saved) {
@@ -612,9 +744,12 @@ class BlockCraftGame {
       this.cleanupScene();
 
       const shaderMode = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
+      const startDim = meta.dimension === 'nether' ? 'nether' : 'overworld';
       this.world = new World(this.scene, this.textures, {
         seed: meta.seed,
         worldType: meta.worldType,
+        dimension: startDim,
+        transparentLeaves: this.settings.transparentLeaves !== false,
         renderDistance: this.settings.renderDistance,
         // Full-detail voxel chunks out to 16 chunks; the real-data LOD ring takes over beyond that.
         maxDetailRadius: 16,
@@ -624,84 +759,21 @@ class BlockCraftGame {
         worldBorderChunks: meta.worldBorderEnabled ? Math.max(2, Math.floor(Number(meta.worldBorderChunks) || 16)) : 0
       });
 
-      // Wire fluid mixing (Obsidian/Cobblestone/Stone steam fizz) & Fire-to-TNT ignition!
-      this.world.onFluidMix = (fx, fy, fz, resBlockId) => {
-        if (this.sound && this.sound.playFizz) this.sound.playFizz();
-        const def = getBlockDef(resBlockId);
-        if (this.effects && def) this.effects.spawnBlockBreak(fx, fy, fz, def);
-      };
-      this.world.onFireIgniteTnt = (tx, ty, tz) => {
-        this.igniteTnt(tx, ty, tz, 2.6);
-      };
-      this.world.onTorchPop = (tx, ty, tz) => {
-        if (this.entities) this.entities.spawnDrop('torch', 1, tx + 0.5, ty + 0.4, tz + 0.5);
-      };
+      this._wireWorldCallbacks();
 
-      // Wire natural leaf decay particles & authentic apple/stick drops!
-      this.world.onLeafDecay = (lx, ly, lz, leafBlockId) => {
-        const def = getBlockDef(leafBlockId);
-        if (this.effects && def && this.player) {
-          const d2 = (lx - this.player.pos.x) ** 2 + (ly - this.player.pos.y) ** 2 + (lz - this.player.pos.z) ** 2;
-          if (d2 < 32 * 32) this.effects.spawnBlockBreak(lx, ly, lz, def);
-        }
-        if (this.entities) {
-          const r = Math.random();
-          if (leafBlockId === BLOCK.OAK_LEAVES && r < 0.06) {
-            this.entities.spawnDrop('apple', 1, lx + 0.5, ly + 0.4, lz + 0.5);
-          } else if (r < 0.13) {
-            this.entities.spawnDrop('stick', 1, lx + 0.5, ly + 0.4, lz + 0.5);
-          }
-        }
-      };
-
-      // Restore modified blocks & tile entities before preloading spawn chunks
+      // Restore modified blocks & tile entities for active dimension before preloading spawn chunks
       if (saved) {
-        if (Array.isArray(saved.modifiedBlocks)) {
-          const mbMap = this.world.modifiedBlocks;
-          for (const [k, v] of saved.modifiedBlocks) {
-            mbMap.set(k, v);
-            const c1 = k.indexOf(',');
-            const c2 = k.indexOf(',', c1 + 1);
-            this.world.indexModifiedBlock(+k.slice(0, c1), +k.slice(c1 + 1, c2), +k.slice(c2 + 1), v);
-          }
-        }
-        // Compact multiplayer snapshot form: flat [x,y,z,id, ...]
-        if (Array.isArray(saved.modifiedBlocksFlat)) {
-          const flat = saved.modifiedBlocksFlat;
-          const mbMap = this.world.modifiedBlocks;
-          for (let i = 0; i + 3 < flat.length; i += 4) {
-            const mx = flat[i], my = flat[i + 1], mz = flat[i + 2], v = flat[i + 3];
-            mbMap.set(`${mx},${my},${mz}`, v);
-            this.world.indexModifiedBlock(mx, my, mz, v);
-          }
-        }
-        if (Array.isArray(saved.chests)) {
-          for (const [k, v] of saved.chests) this.world.chests.set(k, v);
-        }
-        if (Array.isArray(saved.furnaces)) {
-          for (const [k, v] of saved.furnaces) this.world.furnaces.set(k, v);
-        }
-        if (Array.isArray(saved.doorStates)) {
-          for (const [k, v] of saved.doorStates) this.world.doorStates.set(k, v);
-        }
-        if (Array.isArray(saved.gateStates)) {
-          for (const [k, v] of saved.gateStates) this.world.gateStates.set(k, v);
-        }
-        if (Array.isArray(saved.ladderStates)) {
-          for (const [k, v] of saved.ladderStates) this.world.ladderStates.set(k, v);
-        }
-        if (Array.isArray(saved.waterloggedLadders)) {
-          for (const k of saved.waterloggedLadders) this.world.waterloggedLadders.add(k);
-        }
-        if (Array.isArray(saved.stairStates)) {
-          for (const [k, v] of saved.stairStates) this.world.stairStates.set(k, v);
-        }
+        const activeDimState = startDim === 'nether'
+          ? (saved.netherData || saved)
+          : (saved.overworldData || saved);
+        this._restoreWorldState(activeDimState);
       }
 
       this.sky = new SkySystem(this.scene);
       this.sky.setRenderDistance(this.settings.renderDistance);
       this.sky.setShaderMode(shaderMode, this.isTouch);
       this.sky.biomeEffects = this.settings.biomeEffects !== false;
+      if (this.sky.setDimension) this.sky.setDimension(startDim);
       if (saved && typeof saved.time === 'number') {
         this.sky.time = saved.time;
         this.sky.dayCount = saved.dayCount || 1;
@@ -810,12 +882,47 @@ class BlockCraftGame {
         this.controls.enabled = false;
         this.controls.resetInputs();
         this.multiplayer?.sendDeathState(true, reason);
-        if (!this.mods.isEnabled('keep_inventory')) {
+        const keepInv = Boolean(this.worldMeta?.keepInventory || this.mods.isEnabled('keep_inventory'));
+        if (!keepInv) {
+          // Authentic Minecraft Death Loot Burst: every item & armor piece flies out in 360° (Singleplayer & Multiplayer!)
+          const px = this.player.pos.x;
+          const py = this.player.pos.y;
+          const pz = this.player.pos.z;
+          const burst = [];
+          const seedTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+          let dropIdx = 0;
+          const pushStack = (slot) => {
+            if (!slot || !slot.id || !(slot.count > 0)) return;
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 2.6 + Math.random() * 3.6;
+            burst.push({
+              id: slot.id,
+              count: slot.count,
+              durability: slot.durability,
+              vx: Math.cos(ang) * spd,
+              vy: 3.6 + Math.random() * 3.0,
+              vz: Math.sin(ang) * spd,
+              netId: `d_${seedTag}_${dropIdx++}`
+            });
+          };
+          for (let i = 0; i < this.inventory.slots.length; i++) pushStack(this.inventory.slots[i]);
+          for (let i = 0; i < this.inventory.armor.length; i++) pushStack(this.inventory.armor[i]);
+          if (this.inventory.offhand) pushStack(this.inventory.offhand);
           this.inventory.slots.fill(null);
           this.inventory.armor.fill(null);
+          this.inventory.offhand = null;
           this.player.xp = 0;
           this.player.level = 0;
+          if (burst.length > 0 && this.entities) {
+            this.entities.spawnDeathScatter(px, py, pz, burst);
+            this.multiplayer?.sendDeathDrops(px, py, pz, burst);
+          }
+          if (this.sound && this.sound.playPop) this.sound.playPop();
           this.ui.updateHotbar();
+          this.ui.updateStats();
+          if (this.multiplayer && this.multiplayer.role === 'guest') {
+            this.multiplayer.saveAndSyncGuestState(true);
+          }
         }
         if (document.pointerLockElement) {
           try { document.exitPointerLock(); } catch {}
@@ -838,6 +945,9 @@ class BlockCraftGame {
 
       this.ui.showLoadingScreen(true, 0.88, 'Spawning wildlife...', meta.name);
       this.entities = new EntityManager(this.scene, this.world, this.sound, this.textures);
+      this.entities.onNetPickup = (netId, count) => {
+        this.multiplayer?.sendDropPickup(netId, count);
+      };
       this.entities.onPickup = () => {
         // Immediately refresh hotbar & any open container UI when collecting dropped blocks/items!
         this.ui.updateHotbar();
@@ -1048,6 +1158,181 @@ class BlockCraftGame {
     }
   }
 
+  async switchDimension(targetDim) {
+    if (this._switchingDim || this._loadingWorld || !this.world || !this.player || !this.worldMeta) return false;
+    const nextDim = targetDim === 'nether' ? 'nether' : 'overworld';
+    const prevDim = this.world.dimension === 'nether' ? 'nether' : 'overworld';
+    if (prevDim === nextDim) {
+      this.ui.toast(nextDim === 'nether' ? 'Already in The Nether!' : 'Already in the Overworld!');
+      return false;
+    }
+
+    this._switchingDim = true;
+    const yieldFrame = () => new Promise((r) => requestAnimationFrame(r));
+    try {
+      this.controls.enabled = false;
+      this.controls.resetInputs();
+      this.ui.closeModals();
+      if (this.ui.setPortalOverlay) this.ui.setPortalOverlay(0);
+      if (this.ui.setUnderwater) this.ui.setUnderwater(false);
+      if (this.ui.setInLava) this.ui.setInLava(false);
+
+      const banner = nextDim === 'nether' ? 'The Nether' : this.worldMeta.name;
+      this.ui.showLoadingScreen(true, 0.08, nextDim === 'nether' ? 'Opening portal to The Nether...' : 'Returning to the Overworld...', banner);
+      await yieldFrame();
+
+      // Persist outgoing dimension modifications & return anchor!
+      const prevState = this._captureWorldState();
+      if (prevDim === 'nether') {
+        this.worldMeta.netherData = prevState;
+      } else {
+        this.worldMeta.overworldData = prevState;
+        this.worldMeta.overworldReturnPos = {
+          x: this.player.pos.x,
+          y: this.player.pos.y,
+          z: this.player.pos.z
+        };
+      }
+
+      // Compute authentic 8:1 Nether <-> Overworld arrival coordinates!
+      let ax, az;
+      if (nextDim === 'nether') {
+        ax = Math.round(this.player.pos.x / 8);
+        az = Math.round(this.player.pos.z / 8);
+      } else if (this.worldMeta.overworldReturnPos) {
+        ax = this.worldMeta.overworldReturnPos.x;
+        az = this.worldMeta.overworldReturnPos.z;
+      } else {
+        ax = Math.round(this.player.pos.x * 8);
+        az = Math.round(this.player.pos.z * 8);
+      }
+
+      // Cleanly dispose outgoing world, mobs & particle effects
+      this.world.dispose();
+      if (this.entities) this.entities.clearAll();
+      if (this.effects) this.effects.clear();
+
+      const shaderMode = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
+      this.world = new World(this.scene, this.textures, {
+        seed: this.worldMeta.seed,
+        worldType: this.worldMeta.worldType,
+        dimension: nextDim,
+        transparentLeaves: this.settings.transparentLeaves !== false,
+        renderDistance: this.settings.renderDistance,
+        maxDetailRadius: 16,
+        lowPower: this.isTouch,
+        shaders: shaderMode,
+        generateStructures: this.worldMeta.generateStructures !== false,
+        worldBorderChunks: this.worldMeta.worldBorderEnabled ? Math.max(2, Math.floor(Number(this.worldMeta.worldBorderChunks) || 16)) : 0
+      });
+      this._wireWorldCallbacks();
+
+      // Restore any previous edits in the destination dimension
+      const nextSavedState = nextDim === 'nether' ? this.worldMeta.netherData : this.worldMeta.overworldData;
+      if (nextSavedState) this._restoreWorldState(nextSavedState);
+
+      this.worldMeta.dimension = nextDim;
+      this.player.world = this.world;
+      if (this.entities) this.entities.world = this.world;
+      if (this.sky && this.sky.setDimension) this.sky.setDimension(nextDim);
+
+      // Preload arrival 5x5 terrain + 3x3 meshes smoothly
+      await this.world.preloadSpawnAsync(ax, az, (p, msg) => {
+        this.ui.showLoadingScreen(true, 0.16 + p * 0.68, msg, banner);
+      });
+
+      // Helper to find an already-existing lit portal within 14 blocks of (ax, az)
+      const findExistingPortal = (cx, cz, rad = 14) => {
+        const yMin = nextDim === 'nether' ? 32 : 12;
+        const yMax = nextDim === 'nether' ? 112 : 118;
+        let best = null, bestD2 = Infinity;
+        for (let dz = -rad; dz <= rad; dz++) {
+          for (let dx = -rad; dx <= rad; dx++) {
+            const wx = Math.floor(cx) + dx;
+            const wz = Math.floor(cz) + dz;
+            for (let y = yMin; y <= yMax; y++) {
+              if (this.world.getBlock(wx, y, wz) === BLOCK.NETHER_PORTAL) {
+                // Find floor of portal & step out 1.4 blocks in Z (or X) onto dry footing
+                let by = y;
+                while (by > yMin && this.world.getBlock(wx, by - 1, wz) === BLOCK.NETHER_PORTAL) by--;
+                const d2 = dx * dx + dz * dz;
+                if (d2 < bestD2) {
+                  bestD2 = d2;
+                  best = { x: wx + 0.5, y: by + 0.05, z: wz + 1.4 };
+                }
+                break;
+              }
+            }
+          }
+        }
+        return best;
+      };
+
+      let arrival = findExistingPortal(ax, az, 14);
+      if (nextDim === 'nether') {
+        if (!arrival) {
+          arrival = this.world.findSafeNetherArrival(ax, az);
+        } else {
+          arrival = this.world.ensureSafeStandPos(arrival.x, arrival.y, arrival.z, true);
+        }
+      } else {
+        if (this.worldMeta.overworldReturnPos) {
+          const rp = this.worldMeta.overworldReturnPos;
+          arrival = this.world.ensureSafeStandPos(rp.x, rp.y, rp.z, true);
+        } else if (!arrival) {
+          const sy = this.world.getSurfaceY(ax, az);
+          arrival = this.world.buildNetherPortalStructure(Math.floor(ax), Math.max(12, sy), Math.floor(az), true);
+        } else {
+          arrival = this.world.ensureSafeStandPos(arrival.x, arrival.y, arrival.z, true);
+        }
+      }
+
+      this.player.pos.set(arrival.x, arrival.y, arrival.z);
+      this.player.vel.set(0, 0, 0);
+      this.player.fallStartY = null;
+      this.player.portalTimer = 0;
+      this.player.portalCooldown = 4.5;
+      this.player.inNetherPortal = false;
+      this.player.burnTimer = 0;
+
+      // Flush newly placed arrival portal chunks immediately so the player sees it on frame 1!
+      this.world.updateChunksAround(this.player.pos.x, this.player.pos.z, 12, 24);
+
+      // Populate Nether mobs or Overworld wildlife around the arrival zone!
+      if (this.entities) {
+        this.entities.populateInitialWildlife(this.player.pos);
+      }
+
+      // Refresh sky & shaders immediately for the new dimension!
+      const startBiome = this.world.getBiomeAt(Math.floor(this.player.pos.x), Math.floor(this.player.pos.z));
+      this._cachedBiome = startBiome;
+      this._cachedBiomeBx = Math.floor(this.player.pos.x) >> 2;
+      this._cachedBiomeBz = Math.floor(this.player.pos.z) >> 2;
+      this.sky.update(0.016, this.player.pos, startBiome);
+      this.world.updateShaders(0.016, this.sky);
+      this.player.update(0.001, this._emptyInput, this.mods, this.getGameRules());
+      this.renderer.compile(this.scene, this.camera);
+
+      this._spawnBoostTimer = 2.6;
+      this.controls.enabled = true;
+      this.ui.showLoadingScreen(false);
+      await this.saveCurrentWorld(false);
+
+      if (nextDim === 'nether') {
+        this.ui.toast('Entered The Nether!');
+        this.ui.addChatMessage('Entered The Nether! Watch out for Lava Seas, Blazes, Ghasts, Wither Skeletons & Zombified Piglins.');
+      } else {
+        this.ui.toast('Returned to the Overworld!');
+        this.ui.addChatMessage('Returned to the Overworld.');
+      }
+      return true;
+    } finally {
+      this._switchingDim = false;
+      this.ui.showLoadingScreen(false);
+      if (this.running) this.controls.enabled = true;
+    }
+  }
+
   async saveCurrentWorld(showToast = false) {
     if (!this.running || !this.worldMeta || !this.world || !this.player) return;
     if (this.multiplayer && this.multiplayer.role === 'guest') {
@@ -1055,12 +1340,21 @@ class BlockCraftGame {
       if (showToast) this.ui.toast('Progress & Gear Saved!');
       return;
     }
+    const activeDim = this.world.dimension === 'nether' ? 'nether' : 'overworld';
+    const curState = this._captureWorldState();
+    if (activeDim === 'nether') this.worldMeta.netherData = curState;
+    else this.worldMeta.overworldData = curState;
+
     const record = {
       id: this.worldMeta.id,
       name: this.worldMeta.name,
       mode: this.player.mode,
       worldType: this.worldMeta.worldType,
       seed: this.worldMeta.seed,
+      dimension: activeDim,
+      overworldData: this.worldMeta.overworldData || null,
+      netherData: this.worldMeta.netherData || null,
+      overworldReturnPos: this.worldMeta.overworldReturnPos || null,
       allowCheats: Boolean(this.worldMeta.allowCheats),
       difficulty: this.worldMeta.difficulty || 'normal',
       mobSpawnRate: typeof this.worldMeta.mobSpawnRate === 'number' ? this.worldMeta.mobSpawnRate : 1.0,
@@ -1068,6 +1362,7 @@ class BlockCraftGame {
       farmSpeed: typeof this.worldMeta.farmSpeed === 'number' ? this.worldMeta.farmSpeed : 1.0,
       generateStructures: this.worldMeta.generateStructures !== false,
       bonusChest: Boolean(this.worldMeta.bonusChest),
+      keepInventory: Boolean(this.worldMeta.keepInventory),
       worldBorderEnabled: Boolean(this.worldMeta.worldBorderEnabled),
       worldBorderChunks: Math.max(2, Math.floor(Number(this.worldMeta.worldBorderChunks) || 16)),
       worldSpawn: this.worldMeta.worldSpawn || null,
@@ -1090,14 +1385,14 @@ class BlockCraftGame {
         flying: Boolean(this.player.flying)
       },
       inventory: this.inventory.serialize(),
-      modifiedBlocks: Array.from(this.world.modifiedBlocks.entries()),
-      chests: Array.from(this.world.chests.entries()),
-      furnaces: Array.from(this.world.furnaces.entries()),
-      doorStates: Array.from(this.world.doorStates.entries()),
-      gateStates: Array.from(this.world.gateStates.entries()),
-      ladderStates: Array.from(this.world.ladderStates.entries()),
-      waterloggedLadders: Array.from(this.world.waterloggedLadders),
-      stairStates: Array.from(this.world.stairStates.entries())
+      modifiedBlocks: curState.modifiedBlocks,
+      chests: curState.chests,
+      furnaces: curState.furnaces,
+      doorStates: curState.doorStates,
+      gateStates: curState.gateStates,
+      ladderStates: curState.ladderStates,
+      waterloggedLadders: curState.waterloggedLadders,
+      stairStates: curState.stairStates
     };
     await saveWorld(record);
     if (showToast) this.ui.toast('World Saved!');
@@ -1113,6 +1408,10 @@ class BlockCraftGame {
     this.controls.resetInputs();
     this.ui.closeModals();
     this.cleanupScene();
+    // Restore any CPU-backed CanvasTexture snapshots before rebuilding Title Screen 3D skin preview!
+    if (this.textures && this.textures.verifyAndRestoreTextures) {
+      this.textures.verifyAndRestoreTextures(true);
+    }
     this.ui.syncMultiplayerUI(this.multiplayer);
     this.ui.showTitleScreen(true);
     await this.refreshWorldList();
@@ -1203,6 +1502,10 @@ class BlockCraftGame {
           this.inventory.damageSelectedTool(1);
           this.ui.updateHotbar();
         }
+        return;
+      }
+      if (this.entities && this.entities.deflectFireball && this.entities.deflectFireball(eye, dir, 5.5)) {
+        this.ui.toast('Fireball deflected!');
         return;
       }
       const mobCloser = !!(mob && (!blk || mob._hitDist <= blk.dist + 0.35));
@@ -1363,7 +1666,7 @@ class BlockCraftGame {
         return;
       }
 
-      // 2b. Flint and Steel places Fire on any solid surface (in addition to lighting TNT above!)
+      // 2b. Flint and Steel ignites Nether Portals on Obsidian frames OR places Fire on any solid surface!
       if (!isRepeat && heldDef && heldDef.id === 'flint_and_steel' && this.currentTarget) {
         const fx = this.currentTarget.x + this.currentTarget.nx;
         const fy = this.currentTarget.y + this.currentTarget.ny;
@@ -1371,6 +1674,16 @@ class BlockCraftGame {
         const existing = this.world.getBlock(fx, fy, fz);
         if (existing === BLOCK.AIR || existing === BLOCK.TALL_GRASS || existing === BLOCK.FLOWER_RED || existing === BLOCK.FLOWER_YELLOW) {
           this.player.swingAnim = 1.0;
+          if (this.currentTarget.blockId === BLOCK.OBSIDIAN && this.world.tryIgniteNetherPortal && this.world.tryIgniteNetherPortal(fx, fy, fz)) {
+            if (this.sound.playFlintSteel) this.sound.playFlintSteel();
+            if (this.sound.playPickup) this.sound.playPickup();
+            this.ui.toast('Nether Portal ignited! Step inside to enter The Nether.');
+            if (this.player.mode === 'survival') {
+              this.inventory.damageSelectedTool(1);
+              this.ui.updateHotbar();
+            }
+            return;
+          }
           this.world.setBlock(fx, fy, fz, BLOCK.FIRE, true);
           this.multiplayer?.sendBlock(fx, fy, fz, BLOCK.FIRE);
           if (this.sound.playFlintSteel) this.sound.playFlintSteel();
@@ -1735,10 +2048,28 @@ class BlockCraftGame {
 
     if (cmd === 'help') {
       const status = this.areCheatsAllowed() ? 'ON' : 'OFF (enable in Settings)';
-      this.ui.addChatMessage(`Cheats: ${status} | /difficulty <peaceful|easy|normal|hard>, /mobrate <off|low|normal|high|swarm|0-5>, /hungerrate <off|slow|normal|fast|extreme|0-5>, /give <item> [n], /effect <speed|jump|regen|nightvision|clear> [sec], /time set <day|night>, /weather <clear|rain>, /gamemode <c|s>, /heal, /tp x y z`);
+      this.ui.addChatMessage(`Cheats: ${status} | /nether, /overworld, /portal, /difficulty <peaceful|easy|normal|hard>, /mobrate <off|low|normal|high|swarm|0-5>, /hungerrate <off|slow|normal|fast|extreme|0-5>, /give <item> [n], /effect <speed|jump|regen|nightvision|clear> [sec], /time set <day|night>, /weather <clear|rain>, /gamemode <c|s>, /heal, /tp x y z`);
       return true;
     }
 
+    if (cmd === 'keepinventory' || cmd === 'keepinv' || (cmd === 'gamerule' && (parts[1] || '').toLowerCase() === 'keepinventory')) {
+      const arg = (cmd === 'gamerule' ? parts[2] : parts[1])?.toLowerCase();
+      if (!arg) {
+        const cur = Boolean(this.worldMeta?.keepInventory || this.mods.isEnabled('keep_inventory'));
+        this.ui.addChatMessage(`Keep Inventory is ${cur ? 'ON' : 'OFF'} (Usage: /keepinventory on|off)`);
+        return true;
+      }
+      if (['on', 'true', '1', 'yes'].includes(arg)) {
+        this.setKeepInventory(true);
+        return true;
+      }
+      if (['off', 'false', '0', 'no'].includes(arg)) {
+        this.setKeepInventory(false);
+        return true;
+      }
+      this.ui.addChatMessage('Usage: /keepinventory on|off');
+      return false;
+    }
     if (cmd === 'difficulty' || cmd === 'diff') {
       if (!parts[1]) {
         const cur = (this.worldMeta?.difficulty || 'normal').toUpperCase();
@@ -1873,6 +2204,36 @@ class BlockCraftGame {
       this.ui.addChatMessage(`Applied ${labels[eff]} for ${sec}s`);
       this.ui.toast(`${labels[eff]} (${sec}s)`);
       return true;
+    } else if (cmd === 'nether') {
+      this.switchDimension('nether');
+      return true;
+    } else if (cmd === 'overworld') {
+      this.switchDimension('overworld');
+      return true;
+    } else if (cmd === 'fortress') {
+      if (this.world.dimension !== 'nether') {
+        this.ui.addChatMessage('Use /nether first to visit a Nether Fortress!');
+        return false;
+      }
+      // Nearest Nether Fortress Blaze Spawner balcony at chunk (5, 0) (spawner at 87,62,7 -> stand safely at 85.5, 61.1, 7.5!)
+      const fx = 85.5, fy = 61.1, fz = 7.5;
+      this.world.preloadSpawnAsync(fx, fz).then(() => {
+        this.player.pos.set(fx, fy, fz);
+        this.player.vel.set(0, 0, 0);
+        this.ui.addChatMessage('Teleported to Nether Fortress Blaze Spawner Balcony!');
+        this.ui.toast('Nether Fortress — Blaze Spawner!');
+      });
+      return true;
+    } else if (cmd === 'portal') {
+      const dir = this.player.getLookDirection(this._dirVec);
+      const px = Math.floor(this.player.pos.x + dir.x * 4);
+      const pz = Math.floor(this.player.pos.z + dir.z * 4);
+      const py = Math.max(4, Math.min(114, Math.floor(this.player.pos.y)));
+      this.world.buildNetherPortalStructure(px, py, pz, true);
+      if (this.sound.playFlintSteel) this.sound.playFlintSteel();
+      this.ui.addChatMessage(`Built and ignited a Nether Portal at (${px}, ${py}, ${pz})! Step inside to travel.`);
+      this.ui.toast('Nether Portal created! Step inside to travel.');
+      return true;
     } else if (cmd === 'tp' && parts.length >= 4) {
       const x = parseFloat(parts[1]);
       const y = parseFloat(parts[2]);
@@ -1884,7 +2245,7 @@ class BlockCraftGame {
       }
       return true;
     } else {
-      this.ui.addChatMessage('Commands: /difficulty <peaceful|easy|normal|hard>, /mobrate <off|low|normal|high|swarm|0-5>, /hungerrate <off|slow|normal|fast|extreme|0-5>, /give <item> [n], /effect <speed|jump|regen|nightvision|clear> [sec], /time set day|night, /gamemode creative|survival, /weather rain|clear, /tp x y z, /heal');
+      this.ui.addChatMessage('Commands: /nether, /overworld, /portal, /difficulty <peaceful|easy|normal|hard>, /mobrate <off|low|normal|high|swarm|0-5>, /hungerrate <off|slow|normal|fast|extreme|0-5>, /give <item> [n], /effect <speed|jump|regen|nightvision|clear> [sec], /time set day|night, /gamemode creative|survival, /weather rain|clear, /tp x y z, /heal');
       return false;
     }
   }
@@ -1908,7 +2269,8 @@ class BlockCraftGame {
 
     const LOG_IDS = [
       BLOCK.OAK_LOG, BLOCK.BIRCH_LOG, BLOCK.SPRUCE_LOG,
-      BLOCK.ACACIA_LOG, BLOCK.JUNGLE_LOG, BLOCK.CHERRY_LOG
+      BLOCK.ACACIA_LOG, BLOCK.JUNGLE_LOG, BLOCK.CHERRY_LOG,
+      BLOCK.CRIMSON_STEM, BLOCK.WARPED_STEM
     ];
     const ORE_IDS = [BLOCK.COAL_ORE, BLOCK.IRON_ORE, BLOCK.GOLD_ORE, BLOCK.DIAMOND_ORE];
 
@@ -2178,7 +2540,7 @@ class BlockCraftGame {
       this._fpsLastReport = now;
     }
 
-    if (this.running && this.world && this.player) {
+    if (this.running && this.world && this.player && !this._switchingDim) {
       const input = this.controls.enabled ? this.controls.poll() : this._emptyInput;
       const gameRules = this.getGameRules();
 
@@ -2187,6 +2549,12 @@ class BlockCraftGame {
       if (this.ui.setInLava) this.ui.setInLava(this.player.headInLava);
       const playerBurning = this.player.burnTimer > 0 || this.player.inLava || this.player.inFire;
       if (this.ui.setOnFire) this.ui.setOnFire(playerBurning);
+      if (this.ui.setPortalOverlay) this.ui.setPortalOverlay(this.player.portalTimer / 2.0);
+      if (this.player.portalTimer >= 2.0 && !this._switchingDim) {
+        const dest = this.world.dimension === 'nether' ? 'overworld' : 'nether';
+        this.switchDimension(dest);
+        return;
+      }
       if (playerBurning && this.effects && this.effects.spawnFireEmber) {
         this._playerBurnEmberTimer = (this._playerBurnEmberTimer || 0) + dt;
         if (this._playerBurnEmberTimer >= 0.09) {
@@ -2373,12 +2741,12 @@ class BlockCraftGame {
       }
       this.world.updateShaders(dt, this.sky);
       if (this.world.updateTorchLights) {
-        const heldActive = !!(heldDef && (heldDef.id === 'torch' || heldDef.id === 'glowstone'));
+        const heldActive = !!(heldDef && (heldDef.id === 'torch' || heldDef.id === 'glowstone' || heldDef.id === 'shroomlight'));
         if (!this._heldLightInfo) this._heldLightInfo = { active: false, isGlowstone: false, x: 0, y: 0, z: 0 };
         const hi = this._heldLightInfo;
         hi.active = heldActive;
         if (heldActive) {
-          hi.isGlowstone = heldDef.id === 'glowstone';
+          hi.isGlowstone = heldDef.id === 'glowstone' || heldDef.id === 'shroomlight';
           hi.x = this.player.pos.x;
           hi.y = this.player.pos.y + 1.45;
           hi.z = this.player.pos.z;
@@ -2424,12 +2792,12 @@ class BlockCraftGame {
         this.ui.updateStats();
       }
 
-      // Live-update furnace UI if open
-      if (this.ui.activeModal === 'furnace-modal') {
+      // Live-update furnace UI if open (NEVER wipe slot DOM while player is actively dragging an item!)
+      if (this.ui.activeModal === 'furnace-modal' && !(this.ui._dragState && this.ui._dragState.active)) {
         this.furnaceUiTimer += dt;
         if (this.furnaceUiTimer >= 0.15) {
           this.furnaceUiTimer = 0;
-          this.ui.renderFurnaceModal();
+          this.ui.renderFurnaceModal(true);
         }
       }
 
@@ -2478,15 +2846,24 @@ class BlockCraftGame {
         }
       }
 
-      // Dynamic staggered shadow map refresh cadence (adapts to frame time & never stacks on heavy chunk upload frames!)
+      // Smart motion-gated shadow map refresh (3-5x fewer redundant shadow passes while standing still!)
       if (this.renderer.shadowMap.enabled) {
         this._shadowFrame++;
-        const baseStride = this.isTouch ? 5 : (this.settings.shaders === 'ultra' ? 3 : 4);
-        const shadowStride = this._avgFrameMs > 18.0 ? (baseStride + 2) : baseStride;
-        const wantShadowTick = this.world._shadowNeedsUpdate || (this._shadowFrame % shadowStride) === 0;
+        const pxS = this.player.pos.x, pyS = this.player.pos.y, pzS = this.player.pos.z;
+        const sunY = this.sky?.skyUniforms?.uSunDir?.value?.y || 0;
+        const movedShadow = Math.abs(pxS - (this._lastShX || 0)) > 0.35 ||
+          Math.abs(pyS - (this._lastShY || 0)) > 0.35 ||
+          Math.abs(pzS - (this._lastShZ || 0)) > 0.35 ||
+          Math.abs(sunY - (this._lastShSunY || 0)) > 0.004;
+        const baseStride = this.isTouch ? 6 : (this.settings.shaders === 'ultra' ? 4 : 5);
+        const shadowStride = this._avgFrameMs > 17.5 ? (baseStride + 3) : baseStride;
+        const wantShadowTick = this.world._shadowNeedsUpdate ||
+          (movedShadow && (this._shadowFrame % shadowStride) === 0) ||
+          (this._shadowFrame % (shadowStride * 3)) === 0;
         if (wantShadowTick && (!this.world._heavyWorkThisFrame || this._shadowFrame % (shadowStride * 2) === 0)) {
           this.renderer.shadowMap.needsUpdate = true;
           this.world._shadowNeedsUpdate = false;
+          this._lastShX = pxS; this._lastShY = pyS; this._lastShZ = pzS; this._lastShSunY = sunY;
         }
       }
 

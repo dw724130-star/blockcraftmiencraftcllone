@@ -1047,6 +1047,26 @@ export class MultiplayerManager {
     this._sendAction({ t: 'dead', dd: isDead ? 1 : 0, r: String(reason || '').slice(0, 64), nm: this.playerName });
   }
 
+  sendDeathDrops(x, y, z, items) {
+    if (!this.isActive() || !Array.isArray(items) || items.length === 0) return;
+    const packed = items.map((it) => [
+      it.id,
+      it.count,
+      it.durability !== undefined ? it.durability : -1,
+      r2(it.vx || 0),
+      r2(it.vy || 4),
+      r2(it.vz || 0),
+      it.netId || ''
+    ]);
+    const dim = this.game?.world?.dimension || 'overworld';
+    this._sendAction({ t: 'ddrop', x: r2(x), y: r2(y), z: r2(z), dm: dim, it: packed });
+  }
+
+  sendDropPickup(netId, count) {
+    if (!this.isActive() || !netId) return;
+    this._sendAction({ t: 'dpick', nid: String(netId), c: Math.max(1, count | 0) });
+  }
+
   _flushPreloadQueue() {
     this._worldReady = true;
     const queue = this._preloadQueue;
@@ -1250,6 +1270,32 @@ export class MultiplayerManager {
             if (this.game.sound?.playPlayerHit) this.game.sound.playPlayerHit();
           }
         }
+      }
+      return;
+    }
+
+    if (type === 'ddrop') {
+      if (senderId !== this.localId && Array.isArray(msg.it) && this.game.entities) {
+        const myDim = this.game.world?.dimension || 'overworld';
+        if (!msg.dm || msg.dm === myDim) {
+          const items = msg.it.map((row) => ({
+            id: row[0],
+            count: row[1],
+            durability: row[2] >= 0 ? row[2] : undefined,
+            vx: row[3],
+            vy: row[4],
+            vz: row[5],
+            netId: row[6] || null
+          }));
+          this.game.entities.spawnDeathScatter(msg.x, msg.y, msg.z, items);
+        }
+      }
+      return;
+    }
+
+    if (type === 'dpick') {
+      if (senderId !== this.localId && this.game.entities && msg.nid) {
+        this.game.entities.removeDropByNetId(msg.nid, msg.c || Infinity);
       }
       return;
     }

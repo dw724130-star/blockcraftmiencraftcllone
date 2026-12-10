@@ -38,6 +38,7 @@ function clearGenTiles() {
   world.megaStructures.clear();
   world.activeFarmlands.clear();
   world.activeCrops.clear();
+  if (world.blazeSpawners) world.blazeSpawners.clear();
   world.fluidQueue.clear && world.fluidQueue.clear();
 }
 
@@ -49,6 +50,8 @@ async function init(msg) {
   world = new worldMod.World(scene, textures, {
     seed: msg.seedStr,
     worldType: msg.worldType,
+    dimension: msg.dimension || 'overworld',
+    transparentLeaves: msg.transparentLeaves !== false,
     renderDistance: 2,
     maxDetailRadius: 2,
     shaders: 'low',
@@ -82,7 +85,8 @@ function runGen(msg) {
     wl: Array.from(world.waterloggedLadders),
     villages: Array.from(world.villageChunks.entries()),
     megas: Array.from(world.megaStructures.entries()),
-    farmlands: Array.from(world.activeFarmlands.entries())
+    farmlands: Array.from(world.activeFarmlands.entries()),
+    spawners: world.blazeSpawners ? Array.from(world.blazeSpawners.entries()) : []
   };
   self.postMessage({ type: 'gen', id: msg.id, cx: msg.cx, cz: msg.cz, data: raw.data, maxY: raw.maxY, tiles }, [raw.data.buffer]);
 }
@@ -112,7 +116,7 @@ function runMesh(msg) {
   const res = world._computeChunkMesh(center, !!msg.far);
   world.chunks.clear();
   const transfer = [];
-  for (const k of ['opaque', 'cutout', 'staticCutout', 'lava', 'fire', 'water']) {
+  for (const k of ['opaque', 'cutout', 'staticCutout', 'lava', 'fire', 'portal', 'water']) {
     const a = res[k];
     if (!a) continue;
     for (const f of ['pos', 'norm', 'uv', 'col', 'tile', 'blk', 'bnc', 'idx']) {
@@ -158,6 +162,8 @@ function dispatch(msg) {
     else if (msg.type === 'sums') {
       for (const s of msg.sums) kernel.putSummary(s.cx, s.cz, s.topY, s.topId);
       self.postMessage({ type: 'ack', id: msg.id });
+    } else if (msg.type === 'transparentLeaves') {
+      if (world && world.setTransparentLeaves) world.setTransparentLeaves(Boolean(msg.value));
     } else if (msg.type === 'mods') {
       // Player edits relevant to generation-time tile lookups are main-thread only; nothing to do.
       self.postMessage({ type: 'ack', id: msg.id });

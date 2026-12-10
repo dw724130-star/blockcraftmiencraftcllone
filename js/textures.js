@@ -247,7 +247,14 @@ export class TextureManager {
       if (name === 'glass') return { rough: 0.08, metal: 0.0, f0: 0.26, bump: 0.4, emit: 0.0, ore: false };
       if (name === 'ice' || name === 'packed_ice') return { rough: 0.14, metal: 0.0, f0: 0.22, bump: 0.8, emit: 0.08, ore: false };
       if (name === 'lava') return { rough: 0.42, metal: 0.0, f0: 0.08, bump: 1.5, emit: 1.0, ore: false };
-      if (name === 'glowstone') return { rough: 0.34, metal: 0.0, f0: 0.16, bump: 2.0, emit: 1.0, ore: false };
+      if (name === 'glowstone' || name === 'shroomlight') return { rough: 0.34, metal: 0.0, f0: 0.16, bump: 2.0, emit: 1.0, ore: false };
+      if (name === 'blaze_spawner') return { rough: 0.36, metal: 0.72, f0: 0.52, bump: 2.4, emit: 0.82, ore: false };
+      if (name === 'warped_leaves') return { rough: 0.78, metal: 0.0, f0: 0.06, bump: 1.6, emit: 0.16, ore: false };
+      if (name === 'magma_block') return { rough: 0.56, metal: 0.0, f0: 0.08, bump: 2.3, emit: 0.72, ore: false };
+      if (name === 'nether_portal') return { rough: 0.18, metal: 0.0, f0: 0.24, bump: 0.6, emit: 1.0, ore: false };
+      if (name === 'quartz_block') return { rough: 0.28, metal: 0.05, f0: 0.18, bump: 0.9, emit: 0.0, ore: false };
+      if (name === 'nether_bricks') return { rough: 0.62, metal: 0.0, f0: 0.09, bump: 2.7, emit: 0.0, ore: false };
+      if (name === 'nether_quartz_ore' || name === 'nether_gold_ore') return { rough: 0.76, metal: 0.0, f0: 0.08, bump: 2.4, emit: 0.18, ore: true };
       if (name === 'torch' || name === 'torch_flame' || name === 'fire') return { rough: 0.65, metal: 0.0, f0: 0.04, bump: 0.9, emit: 0.95, ore: false };
       if (name === 'torch_stick') return { rough: 0.82, metal: 0.0, f0: 0.04, bump: 1.8, emit: 0.0, ore: false };
       if (name === 'stone_bricks' || name === 'cobblestone' || name === 'mossy_cobblestone' || name === 'bricks') {
@@ -1389,6 +1396,198 @@ export class TextureManager {
       p8(3, 3, '#fffde0', 2, 2);
     });
 
+    // --- AUTHENTIC NETHER DIMENSION TILES (automatically crisp 16x16 2D icons + quantized 8x8 low-poly 3D!) ---
+    this.addTile('netherrack', (c, x, y) => {
+      fillNoise(c, x, y, '#6e2c2a', 15, 211);
+      for (let i = 0; i < 24; i++) {
+        const ix = Math.floor(pxHash(i, 1, 212) * 14);
+        const iy = Math.floor(pxHash(i, 2, 212) * 14);
+        px(c, x, y, ix, iy, i % 3 === 0 ? '#4d1b1a' : (i % 3 === 1 ? '#8c3b38' : '#5e2322'), 2, 2);
+      }
+    });
+    this.addTile('soul_sand', (c, x, y) => {
+      fillNoise(c, x, y, '#4f3c31', 12, 213);
+      // Iconic eerie soul faces baked into soul sand!
+      px(c, x, y, 2, 3, '#2b1e17', 2, 2);
+      px(c, x, y, 6, 3, '#2b1e17', 2, 2);
+      px(c, x, y, 3, 6, '#261a14', 4, 3);
+      px(c, x, y, 10, 9, '#2b1e17', 2, 2);
+      px(c, x, y, 13, 9, '#2b1e17', 2, 2);
+      px(c, x, y, 11, 12, '#261a14', 3, 3);
+    });
+    this.addTile('nether_bricks', (c, x, y) => {
+      fillNoise(c, x, y, '#30171d', 9, 214);
+      for (let row = 0; row < 4; row++) {
+        const ry = row * 4;
+        px(c, x, y, 0, ry, '#1c0c10', 16, 1);
+        const off = (row & 1) ? 4 : 0;
+        for (let bx = off; bx < 16; bx += 8) {
+          px(c, x, y, bx, ry, '#1c0c10', 1, 4);
+          px(c, x, y, bx + 1, ry + 1, '#45222a', 6, 1);
+        }
+      }
+    });
+    this.addTile('nether_quartz_ore', (c, x, y) => {
+      fillNoise(c, x, y, '#6e2c2a', 14, 215);
+      for (const [qx, qy, qw, qh] of [[2, 2, 4, 3], [9, 3, 4, 3], [4, 9, 4, 4], [10, 10, 4, 3]]) {
+        px(c, x, y, qx, qy, '#d6cfc2', qw, qh);
+        px(c, x, y, qx, qy, '#ffffff', Math.max(1, qw - 1), 1);
+      }
+    });
+    this.addTile('nether_gold_ore', (c, x, y) => {
+      fillNoise(c, x, y, '#6e2c2a', 14, 216);
+      for (const [gx, gy] of [[2, 3], [7, 2], [11, 5], [4, 9], [9, 10], [12, 12], [2, 12]]) {
+        px(c, x, y, gx, gy, '#e6a817', 2, 2);
+        px(c, x, y, gx, gy, '#fff078', 1, 1);
+      }
+    });
+    this.addTile('magma_block', (c, x, y) => {
+      fillNoise(c, x, y, '#361310', 12, 217);
+      // Glowing molten lava cracks crisscrossing charred basalt crust!
+      px(c, x, y, 2, 0, '#d9480f', 2, 16);
+      px(c, x, y, 0, 6, '#e8590c', 16, 2);
+      px(c, x, y, 10, 0, '#d9480f', 2, 16);
+      px(c, x, y, 0, 12, '#f76707', 16, 2);
+      px(c, x, y, 2, 6, '#ffd43b', 2, 2);
+      px(c, x, y, 10, 12, '#fff3a1', 2, 2);
+      px(c, x, y, 6, 6, '#ff922b', 3, 2);
+      px(c, x, y, 10, 2, '#ffa94d', 2, 3);
+    });
+    this.addTile('crimson_nylium_top', (c, x, y) => {
+      fillNoise(c, x, y, '#8f1f2b', 16, 218);
+      for (let i = 0; i < 16; i++) {
+        const ix = Math.floor(pxHash(i, 1, 219) * 14);
+        const iy = Math.floor(pxHash(i, 2, 219) * 14);
+        px(c, x, y, ix, iy, i % 2 === 0 ? '#bd2b3c' : '#63131d', 2, 2);
+      }
+    });
+    this.addTile('crimson_nylium_side', (c, x, y) => {
+      fillNoise(c, x, y, '#6e2c2a', 14, 220);
+      px(c, x, y, 0, 0, '#9e2230', 16, 4);
+      for (let ix = 0; ix < 16; ix += 2) {
+        const drip = 2 + Math.floor(pxHash(ix, 3, 221) * 4);
+        px(c, x, y, ix, 2, ix % 4 === 0 ? '#bd2b3c' : '#851b27', 2, drip);
+      }
+    });
+    this.addTile('crimson_stem_side', (c, x, y) => {
+      fillNoise(c, x, y, '#5e1a2d', 10, 222);
+      for (let ix = 0; ix < 16; ix += 4) {
+        px(c, x, y, ix, 0, '#8c2845', 2, 16);
+        px(c, x, y, ix + 2, 0, '#3d0f1d', 1, 16);
+      }
+    });
+    this.addTile('crimson_stem_top', (c, x, y) => {
+      fillNoise(c, x, y, '#7d2a41', 10, 223);
+      px(c, x, y, 0, 0, '#471322', 16, 2);
+      px(c, x, y, 0, 14, '#471322', 16, 2);
+      px(c, x, y, 0, 0, '#471322', 2, 16);
+      px(c, x, y, 14, 0, '#471322', 2, 16);
+      px(c, x, y, 4, 4, '#a63c59', 8, 8);
+      px(c, x, y, 6, 6, '#6e2036', 4, 4);
+    });
+    this.addTile('nether_wart_block', (c, x, y) => {
+      fillNoise(c, x, y, '#7a0d12', 16, 224);
+      for (let i = 0; i < 20; i++) {
+        const ix = Math.floor(pxHash(i, 1, 225) * 14);
+        const iy = Math.floor(pxHash(i, 2, 225) * 14);
+        px(c, x, y, ix, iy, i % 2 === 0 ? '#a8141b' : '#52070a', 2, 2);
+      }
+    });
+    this.addTile('shroomlight', (c, x, y) => {
+      fillNoise(c, x, y, '#f29f29', 14, 226);
+      px(c, x, y, 0, 0, '#b55b12', 16, 2);
+      px(c, x, y, 0, 14, '#b55b12', 16, 2);
+      px(c, x, y, 2, 2, '#ffd15c', 12, 12);
+      px(c, x, y, 4, 4, '#fff4b8', 8, 8);
+      px(c, x, y, 6, 6, '#ffffff', 4, 4);
+    });
+    this.addTile('quartz_block', (c, x, y) => {
+      fillNoise(c, x, y, '#ece8e1', 5, 227);
+      px(c, x, y, 0, 0, '#ffffff', 16, 2);
+      px(c, x, y, 0, 14, '#cfc9be', 16, 2);
+      px(c, x, y, 0, 0, '#ffffff', 2, 16);
+      px(c, x, y, 14, 0, '#cfc9be', 2, 16);
+    });
+    this.addTile('nether_portal', (c, x, y) => {
+      // Translucent swirling glowing purple Nether Portal vortex!
+      c.fillStyle = 'rgba(130, 32, 218, 0.78)';
+      c.fillRect(x, y, 16, 16);
+      px(c, x, y, 2, 2, 'rgba(186, 85, 255, 0.88)', 12, 12);
+      px(c, x, y, 4, 4, 'rgba(224, 150, 255, 0.92)', 8, 8);
+      px(c, x, y, 6, 6, 'rgba(248, 218, 255, 0.96)', 4, 4);
+      px(c, x, y, 0, 4, 'rgba(92, 16, 178, 0.82)', 2, 8);
+      px(c, x, y, 14, 4, 'rgba(92, 16, 178, 0.82)', 2, 8);
+    });
+    // Distinct Blue Biome (Warped Forest), Soul Sand Valley & Nether Wood / Leaves / Blaze Spawner tiles!
+    this.addTile('warped_nylium_top', (c, x, y) => {
+      fillNoise(c, x, y, '#17877d', 16, 228);
+      for (let i = 0; i < 18; i++) {
+        const ix = Math.floor(pxHash(i, 1, 229) * 14);
+        const iy = Math.floor(pxHash(i, 2, 229) * 14);
+        px(c, x, y, ix, iy, i % 3 === 0 ? '#27c4b4' : (i % 3 === 1 ? '#0e5c5c' : '#35e0cf'), 2, 2);
+      }
+    });
+    this.addTile('warped_nylium_side', (c, x, y) => {
+      fillNoise(c, x, y, '#6e2c2a', 14, 230);
+      px(c, x, y, 0, 0, '#189186', 16, 4);
+      for (let ix = 0; ix < 16; ix += 2) {
+        const drip = 2 + Math.floor(pxHash(ix, 3, 231) * 4);
+        px(c, x, y, ix, 2, ix % 4 === 0 ? '#29ccbc' : '#116964', 2, drip);
+      }
+    });
+    this.addTile('warped_stem_side', (c, x, y) => {
+      fillNoise(c, x, y, '#175459', 10, 232);
+      for (let ix = 0; ix < 16; ix += 4) {
+        px(c, x, y, ix, 0, '#288f96', 2, 16);
+        px(c, x, y, ix + 2, 0, '#0c3338', 1, 16);
+      }
+    });
+    this.addTile('warped_stem_top', (c, x, y) => {
+      fillNoise(c, x, y, '#1f6e73', 10, 233);
+      px(c, x, y, 0, 0, '#0e3c42', 16, 2);
+      px(c, x, y, 0, 14, '#0e3c42', 16, 2);
+      px(c, x, y, 0, 0, '#0e3c42', 2, 16);
+      px(c, x, y, 14, 0, '#0e3c42', 2, 16);
+      px(c, x, y, 4, 4, '#36b5bd', 8, 8);
+      px(c, x, y, 6, 6, '#17585e', 4, 4);
+    });
+    this.addTile('crimson_planks', (c, x, y) => drawPlanks(c, x, y, '#6e2943', '#873855', '#571e34', '#3b1021', 234));
+    this.addTile('warped_planks', (c, x, y) => drawPlanks(c, x, y, '#227573', '#319693', '#195c5b', '#0f3d3d', 235));
+    // Dedicated Nether Tree Leaves (distinct foliage clusters — NOT wart blocks!)
+    this.addTile('crimson_leaves', (c, x, y) => drawLeaves(c, x, y, '#d9384a', '#a61c2e', '#690d1b', 236));
+    this.addTile('warped_leaves', (c, x, y) => drawLeaves(c, x, y, '#3be0cf', '#1aa89c', '#0d6360', 237));
+    this.addTile('soul_soil', (c, x, y) => {
+      fillNoise(c, x, y, '#47362b', 11, 238);
+      for (let iy = 0; iy < 16; iy += 4) {
+        px(c, x, y, 0, iy, '#33251c', 16, 1);
+        px(c, x, y, (iy * 3) % 12, iy + 2, '#5c4739', 4, 1);
+      }
+    });
+    this.addTile('bone_block_side', (c, x, y) => {
+      fillNoise(c, x, y, '#ded9c5', 7, 239);
+      for (const bx of [2, 6, 10, 14]) {
+        px(c, x, y, bx, 0, '#bdb7a0', 1, 16);
+        px(c, x, y, bx + 1, 0, '#f2eee0', 1, 16);
+      }
+    });
+    this.addTile('bone_block_top', (c, x, y) => {
+      fillNoise(c, x, y, '#d6d1bc', 6, 240);
+      px(c, x, y, 2, 2, '#b0aa94', 12, 12);
+      px(c, x, y, 4, 4, '#ede8d5', 8, 8);
+      px(c, x, y, 6, 6, '#9c9680', 4, 4);
+    });
+    this.addTile('blaze_spawner', (c, x, y) => {
+      // Dark wrought-iron monster spawner bars with glowing fiery Blaze core inside!
+      px(c, x, y, 0, 0, '#1e2733', 16, 2);
+      px(c, x, y, 0, 14, '#1e2733', 16, 2);
+      px(c, x, y, 0, 0, '#1e2733', 2, 16);
+      px(c, x, y, 14, 0, '#1e2733', 2, 16);
+      px(c, x, y, 6, 0, '#2a3647', 2, 16);
+      px(c, x, y, 0, 6, '#2a3647', 16, 2);
+      px(c, x, y, 4, 4, '#d9480f', 8, 8);
+      px(c, x, y, 6, 6, '#ffd43b', 4, 4);
+    });
+
     // Preserve untouched 16x16 atlas copy strictly for 2D Inventory/Hotbar icons ("dont change the 2d ones")!
     this._iconCanvas = document.createElement('canvas');
     this._iconCanvas.width = this.canvas.width;
@@ -1512,7 +1711,9 @@ export class TextureManager {
       ['spruce_planks', '#785535', '#8c6642', '#634428', '#452e1a'],
       ['acacia_planks', '#bd6435', '#d47a46', '#9e4e24', '#6b3315'],
       ['jungle_planks', '#a87852', '#bf8c63', '#8c603e', '#5e3d24'],
-      ['cherry_planks', '#ebb6c4', '#f7ccd8', '#d69cac', '#a66d7e']
+      ['cherry_planks', '#ebb6c4', '#f7ccd8', '#d69cac', '#a66d7e'],
+      ['crimson_planks','#6e2943', '#873855', '#571e34', '#3b1021'],
+      ['warped_planks', '#227573', '#319693', '#195c5b', '#0f3d3d']
     ];
     for (const [tName, base, hi, mid, seam] of plankStyles) {
       draw8(tName, (p8) => {
@@ -1674,6 +1875,123 @@ export class TextureManager {
       p8(1, 1, '#989ca6', 1, 1); p8(5, 1, '#8c9099', 1, 1);
       p8(2, 5, '#8e929c', 2, 1);
     });
+
+    // 4. Crisp 8x8 Blaze Spawner Cage (iron bars with alpha cutouts + glowing fiery Blaze core!)
+    draw8('blaze_spawner', (p8, clr8) => {
+      clr8(0, 0, 8, 8);
+      p8(0, 0, '#1c2633', 8, 1); p8(0, 7, '#1c2633', 8, 1);
+      p8(0, 0, '#1c2633', 1, 8); p8(7, 0, '#1c2633', 1, 8);
+      p8(0, 0, '#3a4a61', 1, 1); p8(7, 0, '#3a4a61', 1, 1);
+      p8(0, 7, '#3a4a61', 1, 1); p8(7, 7, '#3a4a61', 1, 1);
+      p8(3, 1, '#263445', 1, 6); p8(4, 1, '#1a2330', 1, 6);
+      p8(1, 3, '#263445', 6, 1); p8(1, 4, '#1a2330', 6, 1);
+      p8(2, 2, '#d9480f', 4, 4);
+      p8(3, 3, '#ffbe0b', 2, 2);
+      p8(3, 3, '#fff6b0', 1, 1);
+    });
+
+    // 5. Render all 8 leaf types respecting transparentLeaves (Fancy cutout vs Fast solid opaque!)
+    this._leafPalette8 = [
+      ['oak_leaves',     '#5ca834', '#438525', '#2a5916', '#16330a', 23],
+      ['birch_leaves',   '#79ba47', '#5c9933', '#3e6e20', '#21420f', 28],
+      ['spruce_leaves',  '#3f784c', '#2c5937', '#1a3b23', '#0e2414', 32],
+      ['acacia_leaves',  '#8ba836', '#6d8a25', '#4c6318', '#2a380c', 84],
+      ['jungle_leaves',  '#38a832', '#268522', '#175916', '#0c330c', 89],
+      ['cherry_leaves',  '#ffd9e8', '#f59ec0', '#d96c98', '#8f395c', 93],
+      ['crimson_leaves', '#e03a4e', '#ad1d30', '#700e1c', '#40060f', 236],
+      ['warped_leaves',  '#45ebd9', '#1bb0a2', '#0e6966', '#063838', 237]
+    ];
+    this.transparentLeaves = true;
+    this.redrawLeafTiles8x8(this.transparentLeaves);
+  }
+
+  redrawLeafTiles8x8(transparent = true) {
+    this.transparentLeaves = Boolean(transparent);
+    if (!this._leafPalette8 || !this.ctx) return;
+    const c = this.ctx;
+    for (const [name, hi, mid, lo, solidBg, seed] of this._leafPalette8) {
+      const t = this.tileMap[name];
+      if (!t) continue;
+      c.clearRect(t.ox, t.oy, TILE_SIZE, TILE_SIZE);
+      for (let gy = 0; gy < 8; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          const clump = pxHash(gx >> 1, gy >> 1, seed);
+          const fine = pxHash(gx, gy, seed + 17);
+          const v = clump * 0.45 + fine * 0.55;
+          if (v > 0.27) {
+            c.fillStyle = v > 0.72 ? hi : (v > 0.46 ? mid : lo);
+            c.fillRect(t.ox + gx * 2, t.oy + gy * 2, 2, 2);
+          } else if (!this.transparentLeaves) {
+            c.fillStyle = solidBg;
+            c.fillRect(t.ox + gx * 2, t.oy + gy * 2, 2, 2);
+          }
+        }
+      }
+    }
+    if (this.atlasTexture) {
+      this.atlasTexture.needsUpdate = true;
+      const list = this._trackedCanvasTextures || [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].isAtlas) {
+          try {
+            list[i].snapshot = this.ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
+          } catch {}
+        }
+      }
+    }
+  }
+
+  // Builds crisp low-poly 8x8 pixel-stepped flame layers & square embers for the upgraded on-fire screen overlay!
+  createLowPolyFireOverlayData() {
+    if (this._fireOverlayData) return this._fireOverlayData;
+    const makeFlameStrip = (cols, rows, seed, palette) => {
+      const cv = document.createElement('canvas');
+      cv.width = cols;
+      cv.height = rows;
+      const g = cv.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      for (let x = 0; x < cols; x++) {
+        // Stepped jagged pixel-art flame tongue height profile
+        const wave = Math.sin((x / cols) * Math.PI * 6 + seed) * 0.5 + 0.5;
+        const jitter = pxHash(x, 1, seed) * 0.45 + pxHash(x >> 1, 2, seed + 3) * 0.55;
+        const h = Math.max(3, Math.min(rows - 1, Math.round(3 + (wave * 0.62 + jitter * 0.58) * (rows - 4))));
+        for (let y = 0; y < h; y++) {
+          const py = rows - 1 - y;
+          const frac = y / Math.max(1, h);
+          const n = pxHash(x, py, seed + 19);
+          // Occasional pixel-art spark gap near the very tip of each flame tongue
+          if (frac > 0.82 && n < 0.34) continue;
+          let col;
+          if (frac < 0.24) col = palette[3];
+          else if (frac < 0.54) col = palette[2];
+          else if (frac < 0.80) col = palette[1];
+          else col = palette[0];
+          g.fillStyle = col;
+          g.fillRect(x, py, 1, 1);
+        }
+      }
+      return cv.toDataURL();
+    };
+    const makeEmbers = () => {
+      const cv = document.createElement('canvas');
+      cv.width = 24;
+      cv.height = 24;
+      const g = cv.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      const spots = [[3, 18, '#ffbe0b'], [9, 7, '#ff6b1a'], [15, 20, '#fff29c'], [20, 11, '#ff881a'], [6, 2, '#ffd43b'], [17, 4, '#ff5210'], [12, 14, '#ffe066']];
+      for (const [ex, ey, col] of spots) {
+        g.fillStyle = col;
+        g.fillRect(ex, ey, 1, 1);
+      }
+      return cv.toDataURL();
+    };
+    this._fireOverlayData = {
+      back: makeFlameStrip(48, 22, 11, ['#b81d06', '#e03e09', '#ff7314', '#ffaa24']),
+      mid: makeFlameStrip(40, 18, 29, ['#d9380b', '#ff6d12', '#ffae22', '#ffe066']),
+      front: makeFlameStrip(32, 14, 53, ['#f2590c', '#ff9b1c', '#ffd942', '#fff7bd']),
+      embers: makeEmbers()
+    };
+    return this._fireOverlayData;
   }
 
   // Lazy on-demand 16x16 (32x32) 2D icon caching — reads untouched 16x16 _iconCanvas so 2D UI/Hotbar icons NEVER change!
@@ -2906,6 +3224,69 @@ export class TextureManager {
         ], { O: '#181a1f', H: '#949ba8', M: '#5c616e', D: '#33363f' });
         break;
 
+      case 'quartz':
+        drawGrid([
+          '................',
+          '.......OO.......',
+          '......OWWO......',
+          '.....OWLLWO.....',
+          '....OWWLLWWO....',
+          '...OWWLLLLWWO...',
+          '...OWLLDDLLWO...',
+          '..OWWLLDDLLWWO..',
+          '..OWLLDDDDLLWO..',
+          '...OLLDDDDLLO...',
+          '...OLDDDDDDLO...',
+          '....ODDDDDDO....',
+          '.....ODDDDO.....',
+          '......OOOO......',
+          '................',
+          '................'
+        ], { O: '#59534a', W: '#ffffff', L: '#ebe6dc', D: '#c9c1b4' });
+        break;
+
+      case 'blaze_rod':
+        drawGrid([
+          '................',
+          '...........OOO..',
+          '..........OYYYO.',
+          '.........OYWWYO.',
+          '........OYWYYO..',
+          '.......OYYOYO...',
+          '......OYWYYO....',
+          '.....OYYOYO.....',
+          '....OYWYYO......',
+          '...OYYOYO.......',
+          '..OYWYYO........',
+          '..OYYRO.........',
+          '.OORRO..........',
+          '.OOO............',
+          '................',
+          '................'
+        ], { O: '#6b2205', R: '#d9480f', Y: '#ffbe0b', W: '#fff9b0' });
+        break;
+
+      case 'ender_pearl':
+        drawGrid([
+          '................',
+          '.....OOOOOO.....',
+          '...OODDDDDDOO...',
+          '..ODDTLLTTDDDO..',
+          '..ODTLWWLTTDDO..',
+          '.ODTLWLLTTTTDDO.',
+          '.ODTTLLTMMTTDDO.',
+          '.ODTTTMMMMTTDDO.',
+          '.ODTTMMMMMTTDDO.',
+          '.ODTTMMMMTTDDDO.',
+          '..ODTTMMTTDDDO..',
+          '..ODTTTTDDDDDO..',
+          '...OODDDDDDOO...',
+          '.....OOOOOO.....',
+          '................',
+          '................'
+        ], { O: '#031c1a', D: '#0a4a44', M: '#127a6e', T: '#1bb8a4', L: '#6ff7e2', W: '#e0fff9' });
+        break;
+
       case 'flint':
         drawGrid([
           '................',
@@ -3519,6 +3900,74 @@ export class TextureManager {
         G: '#4ea84b',
         D: '#347832',
         K: '#101610'
+      });
+    } else if (kind === 'zombified_piglin') {
+      // Redesigned authentic Zombified Piglin 8x8 face: warm piglin flesh on left, rotted moss-green & exposed bone skull on right!
+      draw8([
+        'PPPGGGGG',
+        'PLPGDDGG',
+        'PPPGBBGG',
+        'PWKGBKBG',
+        'PPSNSBGG',
+        'PSSSSBGD',
+        'PPDDDDGG',
+        'PPPGGGGG'
+      ], {
+        P: '#f0a6ab', L: '#ffccd0', S: '#d97a86', N: '#61252e',
+        G: '#538a3b', D: '#335923', B: '#d8d3bf', K: '#141712', W: '#ffffff'
+      });
+    } else if (kind === 'enderman') {
+      // Iconic obsidian-black Enderman 8x8 face with piercing glowing magenta-violet eyes!
+      draw8([
+        'DDDDDDDD',
+        'DMMMMMMD',
+        'DDDDDDDD',
+        'DMDDDDMD',
+        'MVMDDMVM',
+        'PWPDDPWP',
+        'DDDDDDDD',
+        'DMDMMDMD'
+      ], {
+        D: '#111114', M: '#1c1b22', V: '#a836f5', P: '#e87aff', W: '#fff0ff'
+      });
+    } else if (kind === 'blaze') {
+      draw8([
+        'OOYYYYOO',
+        'OYYYYYYO',
+        'YYWWWWYY',
+        'YKWWWWKY',
+        'YKKYYKKY',
+        'OYYYYYYO',
+        'OORRRROO',
+        'OORRRROO'
+      ], {
+        O: '#b53c07', R: '#d9530b', Y: '#f7b71d', W: '#fff4a3', K: '#1f0d04'
+      });
+    } else if (kind === 'ghast') {
+      draw8([
+        'WWWWWWWW',
+        'WLLLLLLW',
+        'WLLWWLLW',
+        'WKKWWKKW',
+        'WTTWWTTW',
+        'WWLKKLWW',
+        'WWLKKLWW',
+        'WLLLLLLW'
+      ], {
+        W: '#f5f5f7', L: '#d6d8de', K: '#2a2226', T: '#8c92a4'
+      });
+    } else if (kind === 'wither_skeleton') {
+      draw8([
+        'DDDDDDDD',
+        'DMMMMMMD',
+        'DMDDDDMD',
+        'DMMMMMMD',
+        'DKWDKWMD',
+        'DMDKKDMD',
+        'DKCCCCKD',
+        'DDDDDDDD'
+      ], {
+        D: '#1d1d21', M: '#2e2e35', K: '#09090b', W: '#b8c0cc', C: '#40424a'
       });
     } else {
       // Spider: crisp 8x8 dark chitin face with flat pixel crimson eyes & dark fangs!

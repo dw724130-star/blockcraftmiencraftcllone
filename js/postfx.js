@@ -26,9 +26,15 @@ export class PostFXPipeline {
 
     const isWebGL2 = !!(renderer.capabilities && renderer.capabilities.isWebGL2);
     this._isWebGL2 = isWebGL2;
-    const hasHalfFloat = isWebGL2 || (renderer.extensions && renderer.extensions.get('OES_texture_half_float'));
-    this._rtType = hasHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    const gl = renderer.getContext ? renderer.getContext() : null;
+    // WebGL2 requires EXT_color_buffer_float or EXT_color_buffer_half_float for HalfFloat FBOs to be color-renderable!
+    // Without it, FBOs fail silently with FRAMEBUFFER_INCOMPLETE_ATTACHMENT and output a completely black screen!
+    const hasHalfFloatRender = isWebGL2
+      ? !!(gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')))
+      : !!(gl && gl.getExtension('OES_texture_half_float') && gl.getExtension('EXT_color_buffer_half_float'));
+    this._rtType = hasHalfFloatRender ? THREE.HalfFloatType : THREE.UnsignedByteType;
     this._supportsDepthTex = isWebGL2 || !!(renderer.extensions && renderer.extensions.get('WEBGL_depth_texture'));
+    this._fboVerified = false;
 
     this._fsGeo = new THREE.PlaneGeometry(2, 2);
     this._fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -81,7 +87,7 @@ export class PostFXPipeline {
     }) : null;
 
     // Pass 2: Karis-Suppressed HDR Bright-Pass Bloom + Depth-Occluded Volumetric Crepuscular God-Rays
-    const raySamples = isTouch ? 12 : 16;
+    const raySamples = isTouch ? 8 : 10;
     this.extractMat = new THREE.ShaderMaterial({
       uniforms: {
         tScene: { value: null },
@@ -115,13 +121,18 @@ export class PostFXPipeline {
           return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
         }
 
+        // Strip NaN/Inf before Karis average & bloom so a single bad texel can NEVER poison the whole screen black!
+        vec3 safe3(vec3 v) {
+          return mix(vec3(0.0), clamp(v, vec3(0.0), vec3(48.0)), vec3(equal(v, v)));
+        }
+
         // Karis average suppresses single-pixel specular fireflies before bloom!
         vec3 karisSample(vec2 uv) {
           vec2 d = uSceneTexel * 0.75;
-          vec3 c0 = texture2D(tScene, uv + vec2(-d.x, -d.y)).rgb;
-          vec3 c1 = texture2D(tScene, uv + vec2( d.x, -d.y)).rgb;
-          vec3 c2 = texture2D(tScene, uv + vec2(-d.x,  d.y)).rgb;
-          vec3 c3 = texture2D(tScene, uv + vec2( d.x,  d.y)).rgb;
+          vec3 c0 = safe3(texture2D(tScene, uv + vec2(-d.x, -d.y)).rgb);
+          vec3 c1 = safe3(texture2D(tScene, uv + vec2( d.x, -d.y)).rgb);
+          vec3 c2 = safe3(texture2D(tScene, uv + vec2(-d.x,  d.y)).rgb);
+          vec3 c3 = safe3(texture2D(tScene, uv + vec2( d.x,  d.y)).rgb);
           float w0 = 1.0 / (1.0 + dot(c0, vec3(0.2126, 0.7152, 0.0722)));
           float w1 = 1.0 / (1.0 + dot(c1, vec3(0.2126, 0.7152, 0.0722)));
           float w2 = 1.0 / (1.0 + dot(c2, vec3(0.2126, 0.7152, 0.0722)));
@@ -152,7 +163,7 @@ export class PostFXPipeline {
               vec3 acc = vec3(0.0);
               for (int i = 0; i < ${raySamples}; i++) {
                 vec2 clampedUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
-                vec3 s = texture2D(tScene, clampedUv).rgb;
+                vec3 s = safe3(texture2D(tScene, clampedUv).rgb);
                 float skyMask;
                 if (uHasDepth > 0.5) {
                   float d = texture2D(tDepth, clampedUv).r;
@@ -190,13 +201,16 @@ export class PostFXPipeline {
         uniform vec2 uTexelSize;
         uniform float uSpread;
         varying vec2 vUv;
+        vec3 safe3(vec3 v) {
+          return mix(vec3(0.0), clamp(v, vec3(0.0), vec3(48.0)), vec3(equal(v, v)));
+        }
         void main() {
           vec2 o = uTexelSize * uSpread;
-          vec3 c = texture2D(tInput, vUv).rgb * 0.28;
-          c += texture2D(tInput, vUv + vec2( o.x,  o.y)).rgb * 0.18;
-          c += texture2D(tInput, vUv + vec2(-o.x,  o.y)).rgb * 0.18;
-          c += texture2D(tInput, vUv + vec2( o.x, -o.y)).rgb * 0.18;
-          c += texture2D(tInput, vUv + vec2(-o.x, -o.y)).rgb * 0.18;
+          vec3 c = safe3(texture2D(tInput, vUv).rgb) * 0.28;
+          c += safe3(texture2D(tInput, vUv + vec2( o.x,  o.y)).rgb) * 0.18;
+          c += safe3(texture2D(tInput, vUv + vec2(-o.x,  o.y)).rgb) * 0.18;
+          c += safe3(texture2D(tInput, vUv + vec2( o.x, -o.y)).rgb) * 0.18;
+          c += safe3(texture2D(tInput, vUv + vec2(-o.x, -o.y)).rgb) * 0.18;
           gl_FragColor = vec4(c, 1.0);
         }
       `
@@ -258,15 +272,19 @@ export class PostFXPipeline {
           return dot(c, vec3(0.299, 0.587, 0.114));
         }
 
+        vec3 safe3(vec3 v) {
+          return mix(vec3(0.0), clamp(v, vec3(0.0), vec3(48.0)), vec3(equal(v, v)));
+        }
+
         // Fast FXAA 3.11 Edge Smoothing + Contrast-Adaptive Micro-Sharpening (zero ghosting on voxel pixel art!)
         vec3 sampleSceneAA(vec2 uv) {
-          vec3 cM = texture2D(tScene, uv).rgb;
+          vec3 cM = safe3(texture2D(tScene, uv).rgb);
           if (uAaOn < 0.5) return cM;
           vec2 t = uTexelSize;
-          vec3 cNW = texture2D(tScene, uv + vec2(-t.x, -t.y)).rgb;
-          vec3 cNE = texture2D(tScene, uv + vec2( t.x, -t.y)).rgb;
-          vec3 cSW = texture2D(tScene, uv + vec2(-t.x,  t.y)).rgb;
-          vec3 cSE = texture2D(tScene, uv + vec2( t.x,  t.y)).rgb;
+          vec3 cNW = safe3(texture2D(tScene, uv + vec2(-t.x, -t.y)).rgb);
+          vec3 cNE = safe3(texture2D(tScene, uv + vec2( t.x, -t.y)).rgb);
+          vec3 cSW = safe3(texture2D(tScene, uv + vec2(-t.x,  t.y)).rgb);
+          vec3 cSE = safe3(texture2D(tScene, uv + vec2( t.x,  t.y)).rgb);
 
           float lM  = luma(cM);
           float lNW = luma(cNW), lNE = luma(cNE), lSW = luma(cSW), lSE = luma(cSE);
@@ -306,19 +324,20 @@ export class PostFXPipeline {
           return outCol;
         }
 
-        // Exact scalar view-Z reconstruction (ZERO mat4*vec4 per full-res pixel, algebraically bit-identical!)
+        // Exact scalar view-Z reconstruction (guarded against zero denominator -> never NaN/Inf!)
         float linearViewZ(float depth) {
-          return uProjZ.x / (depth * 2.0 - 1.0 + uProjZ.y);
+          float denom = depth * 2.0 - 1.0 + uProjZ.y;
+          return abs(denom) < 0.00001 ? -1000.0 : (uProjZ.x / denom);
         }
 
         float computeContactShadow(vec2 uv, float depth) {
           if (depth >= 0.9996) return 0.0;
           float viewZ = linearViewZ(depth);
           float viewDist = -viewZ;
-          if (viewDist < 1.15 || viewDist > 34.0) return 0.0;
+          if (viewDist < 1.15 || viewDist > 26.0) return 0.0;
 
-          float distFade = smoothstep(34.0, 16.0, viewDist) * smoothstep(1.15, 1.85, viewDist);
-          float rayLen = mix(0.32, 0.64, clamp(viewDist * (1.0 / 26.0), 0.0, 1.0));
+          float distFade = smoothstep(26.0, 14.0, viewDist) * smoothstep(1.15, 1.85, viewDist);
+          float rayLen = mix(0.30, 0.56, clamp(viewDist * (1.0 / 22.0), 0.0, 1.0));
           float jitter = ign(gl_FragCoord.xy);
           // Reconstruct clip0 directly from (uv, depth, viewDist) and reuse CPU-projected uSunClipDir (eliminates ALL 3 mat4*vec4 per pixel!)
           vec4 clip0 = vec4((uv * 2.0 - 1.0) * viewDist, (depth * 2.0 - 1.0) * viewDist, viewDist);
@@ -328,8 +347,8 @@ export class PostFXPipeline {
           float maxThick = 0.24 + viewDist * 0.012;
           float occ = 0.0;
 
-          for (int i = 1; i <= 5; i++) {
-            float t = (float(i) - 0.35 + jitter * 0.55) * 0.2;
+          for (int i = 1; i <= 4; i++) {
+            float t = (float(i) - 0.35 + jitter * 0.55) * 0.25;
             vec4 clip = clip0 + clipStep * t;
             vec2 sUv = (clip.xy / clip.w) * 0.5 + 0.5;
             if (sUv.x < 0.002 || sUv.x > 0.998 || sUv.y < 0.002 || sUv.y > 0.998) break;
@@ -364,9 +383,9 @@ export class PostFXPipeline {
         }
 
         void main() {
-          vec3 sceneCol = sampleSceneAA(vUv);
-          vec3 bloomTight = texture2D(tBloom, vUv).rgb;
-          vec3 bloomWide = texture2D(tBloomWide, vUv).rgb;
+          vec3 sceneCol = safe3(sampleSceneAA(vUv));
+          vec3 bloomTight = safe3(texture2D(tBloom, vUv).rgb);
+          vec3 bloomWide = safe3(texture2D(tBloomWide, vUv).rgb);
           vec3 bloomCol = bloomTight * 0.55 + bloomWide * 0.45;
           bool doContact = (uHasDepth > 0.5 && uContactShadowStrength > 0.01 && uDayFactor > 0.06 && uUnderwater < 0.5 && uInLava < 0.5);
           bool needDepth = uHasDepth > 0.5 && (doContact || uUnderwater > 0.5 || uInLava > 0.5);
@@ -420,7 +439,7 @@ export class PostFXPipeline {
           float vig = 1.0 - dot(d, d) * 0.20;
           col *= clamp(vig, 0.82, 1.0);
 
-          col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+          col = pow(safe3(col), vec3(1.0 / 2.2));
           gl_FragColor = vec4(col, 1.0);
         }
       `
@@ -472,7 +491,7 @@ export class PostFXPipeline {
       this.opaqueDepthTex = opaquePair.depthTex;
     }
 
-    const fxScale = this.isTouch ? 0.33 : 0.45;
+    const fxScale = this.isTouch ? 0.28 : 0.36;
     const fw = Math.max(2, Math.floor(w * fxScale));
     const fh = Math.max(2, Math.floor(h * fxScale));
     const qw = Math.max(2, Math.floor(fw * 0.5));
@@ -490,6 +509,39 @@ export class PostFXPipeline {
 
     this.extractMat.uniforms.uSceneTexel.value.set(1 / w, 1 / h);
     this.compositeMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
+    this._fboVerified = false;
+  }
+
+  _verifyFBO() {
+    const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
+    if (!gl || !this.sceneRT) return false;
+    try {
+      this.renderer.setRenderTarget(this.sceneRT);
+      const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      this.renderer.setRenderTarget(null);
+      if (st === gl.FRAMEBUFFER_COMPLETE) {
+        this._fboVerified = true;
+        return true;
+      }
+      // If HalfFloat FBO is not supported/incomplete on this GPU, downgrade cleanly to UnsignedByteType!
+      if (this._rtType !== THREE.UnsignedByteType) {
+        this._rtType = THREE.UnsignedByteType;
+        const db = this._dbSize || (this._dbSize = new THREE.Vector2());
+        this.renderer.getDrawingBufferSize(db);
+        if (db.x > 0 && db.y > 0) {
+          this.disposeTargets();
+          this.resize(db.x, db.y);
+          this.renderer.setRenderTarget(this.sceneRT);
+          const st2 = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+          this.renderer.setRenderTarget(null);
+          this._fboVerified = st2 === gl.FRAMEBUFFER_COMPLETE;
+          return this._fboVerified;
+        }
+      }
+    } catch {
+      this.renderer.setRenderTarget(null);
+    }
+    return false;
   }
 
   setRenderScale(scale) {
@@ -538,7 +590,18 @@ export class PostFXPipeline {
       this.resize(db.x, db.y);
     }
 
+    if (!this._fboVerified && !this._verifyFBO()) {
+      camera.layers.enableAll();
+      if (world && world.setWaterSplitPass) world.setWaterSplitPass(false);
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(scene, camera);
+      return;
+    }
+
     const prevTM = this.renderer.toneMapping;
+    const prevAutoClearOuter = this.renderer.autoClear;
+    const prevBgOuter = scene.background;
+    try {
     this.renderer.toneMapping = THREE.NoToneMapping;
 
     // Performance: skip extra full-screen opaque copy + water pass whenever NO water chunks are inside the camera frustum!
@@ -564,7 +627,7 @@ export class PostFXPipeline {
       this.renderer.render(this._fsScene, this._fsCam);
 
       // Pass 1C: Layer 1 Water SSR + Refraction reading opaqueRT + opaqueDepthTex
-      const ssrSteps = this.quality === 'ultra' ? (this.isTouch ? 12 : 16) : (this.quality === 'high' ? 10 : 0);
+      const ssrSteps = this.quality === 'ultra' ? (this.isTouch ? 6 : 8) : (this.quality === 'high' ? 6 : 0);
       world.syncWaterPass(this.opaqueRT.texture, this.opaqueDepthTex, camera, this.sceneRT.width, this.sceneRT.height, ssrSteps);
       const prevBg = scene.background;
       scene.background = null;
@@ -655,8 +718,22 @@ export class PostFXPipeline {
     this._fsQuad.material = this.compositeMat;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this._fsScene, this._fsCam);
-
-    this.renderer.toneMapping = prevTM;
+    } catch {
+      // Never leave the screen black on a WebGL/FBO hiccup — immediately fall back to direct screen rendering!
+      scene.background = prevBgOuter;
+      camera.layers.enableAll();
+      if (world && world.setWaterSplitPass) world.setWaterSplitPass(false);
+      this.renderer.autoClear = prevAutoClearOuter;
+      this.renderer.toneMapping = prevTM;
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(scene, camera);
+    } finally {
+      scene.background = prevBgOuter;
+      camera.layers.enableAll();
+      this.renderer.autoClear = prevAutoClearOuter;
+      this.renderer.toneMapping = prevTM;
+      this.renderer.setRenderTarget(null);
+    }
   }
 
   disposeTargets() {

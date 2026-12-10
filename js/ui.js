@@ -40,7 +40,12 @@ const MINIMAP_BIOME_COLORS = {
   Swamp: '#4f663a',
   'Cherry Grove': '#f2a2c2',
   Ocean: '#1e64b4',
-  'Deep Ocean': '#134280'
+  'Deep Ocean': '#134280',
+  'Nether Wastes': '#742520',
+  'Crimson Forest': '#a41d28',
+  'Warped Forest': '#16877e',
+  'Soul Sand Valley': '#4b3d38',
+  'Basalt Deltas': '#42404d'
 };
 
 const KEYBIND_ACTIONS = [
@@ -132,6 +137,7 @@ export class UIManager {
       allowCheats: false,
       generateStructures: true,
       bonusChest: false,
+      keepInventory: false,
       mobSpawnRate: 1.0,
       hungerRate: 1.0,
       farmSpeed: 1.0,
@@ -291,6 +297,7 @@ export class UIManager {
     // Generate Structures & Bonus Chest
     setTxt('cw-btn-structures', `Generate Structures: ${s.generateStructures ? 'ON' : 'OFF'}`);
     setTxt('cw-btn-bonus', `Bonus Chest: ${s.bonusChest ? 'ON' : 'OFF'}`);
+    setTxt('cw-btn-keep-inv', `Keep Inventory: ${s.keepInventory ? 'ON' : 'OFF'}`);
 
     // Mob Spawn Rate, Hunger Speed, Farm Speed
     const mobLabels = { 0: 'Off (0×)', 0.5: 'Low (0.5×)', 1: 'Normal (1.0×)', 1.8: 'High (1.8×)', 3: 'Swarm (3.0×)' };
@@ -332,7 +339,15 @@ export class UIManager {
     });
     for (const mid of ['inventory-modal', 'crafting-modal', 'chest-modal', 'furnace-modal']) {
       document.getElementById(mid)?.addEventListener('click', (e) => {
-        if (e.target && e.target.id === mid) this.closeModals();
+        if (this._suppressNextClick) return;
+        if (e.target && e.target.id === mid) {
+          // If an item is selected, clicking outside drops it into the world instead of closing the modal!
+          if (this.pickedSource) {
+            this.dropSlotItem(this.pickedSource);
+          } else {
+            this.closeModals();
+          }
+        }
       });
     }
     document.getElementById('btn-furnace-book')?.addEventListener('click', () => {
@@ -746,6 +761,26 @@ export class UIManager {
         this.syncSettingsUI(this.game.settings);
       }
     });
+    document.getElementById('set-transparent-leaves')?.addEventListener('change', (e) => {
+      if (this.game) {
+        this.game.updateSetting('transparentLeaves', e.target.checked);
+        this.syncSettingsUI(this.game.settings);
+      }
+    });
+    document.getElementById('title-set-transparent-leaves')?.addEventListener('change', (e) => {
+      if (this.game) {
+        this.game.updateSetting('transparentLeaves', e.target.checked);
+        this.syncSettingsUI(this.game.settings);
+      }
+    });
+    document.getElementById('set-keep-inventory')?.addEventListener('change', (e) => {
+      if (this.game) this.game.setKeepInventory(e.target.checked);
+    });
+    document.getElementById('title-set-keep-inventory')?.addEventListener('change', (e) => {
+      this.cwState.keepInventory = Boolean(e.target.checked);
+      this.syncCreateWorldUI();
+      if (this.game) this.game.setKeepInventory(e.target.checked, true);
+    });
     document.getElementById('set-show-touch').addEventListener('change', (e) => {
       if (this.game) this.game.updateSetting('showTouch', e.target.checked);
     });
@@ -870,6 +905,11 @@ export class UIManager {
       this.sound.playPop();
       this.syncCreateWorldUI();
     });
+    document.getElementById('cw-btn-keep-inv')?.addEventListener('click', () => {
+      this.cwState.keepInventory = !this.cwState.keepInventory;
+      this.sound.playPop();
+      this.syncCreateWorldUI();
+    });
     document.getElementById('cw-btn-mob-rate')?.addEventListener('click', () => {
       this.cwState.mobSpawnRate = cycleVal([0, 0.5, 1, 1.8, 3], this.cwState.mobSpawnRate);
       this.sound.playPop();
@@ -925,6 +965,7 @@ export class UIManager {
           farmSpeed: Number.isFinite(s.farmSpeed) ? s.farmSpeed : 1.0,
           generateStructures: s.generateStructures !== false,
           bonusChest: Boolean(s.bonusChest),
+          keepInventory: Boolean(s.keepInventory),
           worldBorderEnabled: Boolean(s.worldBorderEnabled),
           worldBorderChunks: Math.max(16, Math.min(4096, Math.floor(Number(s.worldBorderChunks) || 512))),
           seed,
@@ -959,6 +1000,10 @@ export class UIManager {
       const closest = opts.reduce((a, b) => (Math.abs(b - fr) < Math.abs(a - fr) ? b : a), 1);
       farmSel.value = String(closest);
     }
+    const kiEl = document.getElementById('set-keep-inventory');
+    if (kiEl) kiEl.checked = Boolean(meta.keepInventory);
+    const tKiEl = document.getElementById('title-set-keep-inventory');
+    if (tKiEl) tKiEl.checked = Boolean(meta.keepInventory);
   }
 
   syncSettingsUI(settings) {
@@ -992,6 +1037,14 @@ export class UIManager {
     if (scEl) scEl.checked = settings.showCoords !== false;
     const tScEl = document.getElementById('title-set-show-coords');
     if (tScEl) tScEl.checked = settings.showCoords !== false;
+    const tlEl = document.getElementById('set-transparent-leaves');
+    if (tlEl) tlEl.checked = settings.transparentLeaves !== false;
+    const tTlEl = document.getElementById('title-set-transparent-leaves');
+    if (tTlEl) tTlEl.checked = settings.transparentLeaves !== false;
+    const kiEl = document.getElementById('set-keep-inventory');
+    if (kiEl && !this.game?.worldMeta) kiEl.checked = Boolean(settings.keepInventory);
+    const tKiEl = document.getElementById('title-set-keep-inventory');
+    if (tKiEl) tKiEl.checked = Boolean(settings.keepInventory);
     document.getElementById('set-show-touch').checked = settings.showTouch;
     document.getElementById('set-sound').checked = settings.sound;
     const cheatCb = document.getElementById('set-allow-cheats');
@@ -1010,6 +1063,7 @@ export class UIManager {
     if (typeof settings.mobSpawnRate === 'number') this.cwState.mobSpawnRate = settings.mobSpawnRate;
     if (typeof settings.hungerRate === 'number') this.cwState.hungerRate = settings.hungerRate;
     this.cwState.farmSpeed = farmClosest;
+    if (typeof settings.keepInventory === 'boolean') this.cwState.keepInventory = settings.keepInventory;
     this.syncCreateWorldUI();
     const tShaders = document.getElementById('title-set-shaders');
     if (tShaders) tShaders.value = settings.shaders || 'ultra';
@@ -1135,6 +1189,7 @@ export class UIManager {
   // Called when returning from iOS/iPadOS background or WebGL context restore so Inventory 2D canvas & icons repaint cleanly
   onResumeFromBackground(refreshIcons = false) {
     this._inv2d = null;
+    this.cancelInventoryDrag();
     if (refreshIcons && this.game && this.game.running) {
       this.updateHotbar();
       if (this.activeModal === 'inventory-modal') this.renderInventoryModal();
@@ -1301,7 +1356,7 @@ export class UIManager {
     // Pixel-Art Segmented XP Level Bar
     const needed = 10 + p.level * 5;
     this.dom.xpFill.style.width = `${Math.min(100, (p.xp / needed) * 100)}%`;
-    this.dom.xpLevel.textContent = p.level;
+    this._renderPixelXpLevel(p.level);
   }
 
   updateTopHUD(player, biomeName, sky, fps) {
@@ -1446,12 +1501,109 @@ export class UIManager {
     if (el) el.classList.toggle('hidden', !v);
   }
 
+  _renderPixelXpLevel(level) {
+    const el = this.dom.xpLevel;
+    if (!el) return;
+    const str = String(Math.max(0, Math.floor(Number(level) || 0)));
+    if (this._lastXpLevelStr === str && el.querySelector('canvas.xp-px-canvas')) return;
+    this._lastXpLevelStr = str;
+    el.setAttribute('aria-label', `Level ${str}`);
+    el.dataset.level = str;
+    const DIGITS = {
+      '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+      '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+      '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+      '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+      '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+      '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+      '6': ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
+      '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+      '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+      '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100']
+    };
+    const scale = 2;
+    const charW = 5;
+    const charH = 7;
+    const gap = 1;
+    const pad = 1;
+    const gridW = pad * 2 + str.length * charW + Math.max(0, str.length - 1) * gap;
+    const gridH = pad * 2 + charH;
+    let cv = el.querySelector('canvas.xp-px-canvas');
+    if (!cv) {
+      el.textContent = '';
+      cv = document.createElement('canvas');
+      cv.className = 'xp-px-canvas';
+      el.appendChild(cv);
+    }
+    cv.width = gridW;
+    cv.height = gridH;
+    cv.style.width = `${gridW * scale}px`;
+    cv.style.height = `${gridH * scale}px`;
+    const g = cv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.clearRect(0, 0, gridW, gridH);
+
+    // Pass 1: crisp 1-pixel solid dark outline around every lit pixel for max readability
+    g.fillStyle = '#071602';
+    for (let i = 0; i < str.length; i++) {
+      const bm = DIGITS[str[i]] || DIGITS['0'];
+      const ox = pad + i * (charW + gap);
+      for (let ry = 0; ry < charH; ry++) {
+        for (let rx = 0; rx < charW; rx++) {
+          if (bm[ry][rx] !== '1') continue;
+          const px0 = ox + rx;
+          const py0 = pad + ry;
+          g.fillRect(px0 - 1, py0, 3, 1);
+          g.fillRect(px0, py0 - 1, 1, 3);
+          g.fillRect(px0 - 1, py0 - 1, 3, 3);
+        }
+      }
+    }
+    // Pass 2: vibrant two-tone low-poly XP green fill (#bdff4a top highlight -> #78eb1c body -> #52bd0e base)
+    for (let i = 0; i < str.length; i++) {
+      const bm = DIGITS[str[i]] || DIGITS['0'];
+      const ox = pad + i * (charW + gap);
+      for (let ry = 0; ry < charH; ry++) {
+        g.fillStyle = ry <= 1 ? '#c6ff5e' : (ry <= 4 ? '#80f524' : '#55c710');
+        for (let rx = 0; rx < charW; rx++) {
+          if (bm[ry][rx] === '1') g.fillRect(ox + rx, pad + ry, 1, 1);
+        }
+      }
+    }
+  }
+
   setOnFire(isBurning) {
     const v = Boolean(isBurning);
     if (this._lastOnFire === v) return;
     this._lastOnFire = v;
     const el = this._fireOverlay || (this._fireOverlay = document.getElementById('fire-overlay'));
-    if (el) el.classList.toggle('hidden', !v);
+    if (!el) return;
+    if (v && !this._fireLayersReady && this.textures && this.textures.createLowPolyFireOverlayData) {
+      this._fireLayersReady = true;
+      const fd = this.textures.createLowPolyFireOverlayData();
+      const b = el.querySelector('.fire-flames-back');
+      const m = el.querySelector('.fire-flames-mid');
+      const f = el.querySelector('.fire-flames-front');
+      const e = el.querySelector('.fire-embers');
+      if (b) b.style.backgroundImage = `url("${fd.back}")`;
+      if (m) m.style.backgroundImage = `url("${fd.mid}")`;
+      if (f) f.style.backgroundImage = `url("${fd.front}")`;
+      if (e) e.style.backgroundImage = `url("${fd.embers}")`;
+    }
+    el.classList.toggle('hidden', !v);
+  }
+
+  setPortalOverlay(progress) {
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    const el = this._portalOverlay || (this._portalOverlay = document.getElementById('portal-overlay'));
+    if (!el) return;
+    if (p <= 0.01) {
+      if (!el.classList.contains('hidden')) el.classList.add('hidden');
+      el.style.opacity = '0';
+    } else {
+      if (el.classList.contains('hidden')) el.classList.remove('hidden');
+      el.style.opacity = (0.28 + p * 0.72).toFixed(3);
+    }
   }
 
   playSleepTransition() {
@@ -1545,8 +1697,15 @@ export class UIManager {
   returnCraftGridToInventory() {
     if (!this.game) return;
     for (let i = 0; i < 9; i++) {
-      if (this.craftGrid[i]) {
-        this.game.inventory.addItem(this.craftGrid[i].id, this.craftGrid[i].count);
+      const slot = this.craftGrid[i];
+      if (slot && slot.id && slot.count > 0) {
+        const res = this.game.inventory.addItemPartial
+          ? this.game.inventory.addItemPartial(slot.id, slot.count, slot.durability)
+          : { remaining: this.game.inventory.addItem(slot.id, slot.count) ? 0 : slot.count };
+        // If inventory is full, drop leftover crafting items into the world instead of deleting them!
+        if (res.remaining > 0 && this.game.dropInventoryStack) {
+          this.game.dropInventoryStack({ ...slot, count: res.remaining });
+        }
         this.craftGrid[i] = null;
       }
     }
@@ -1618,10 +1777,20 @@ export class UIManager {
   }
 
   refreshActiveContainerModal() {
+    // Never destroy/rebuild container slot DOM while the user is mid-drag — defer until pointerup!
+    if (this._dragState && this._dragState.active) {
+      this._pendingModalRefresh = true;
+      return;
+    }
+    this._pendingModalRefresh = false;
     if (this.activeModal === 'inventory-modal') this.renderInventoryModal();
     else if (this.activeModal === 'crafting-modal') this.renderCraftingModal();
     else if (this.activeModal === 'chest-modal') this.renderChestModal();
     else if (this.activeModal === 'furnace-modal') this.renderFurnaceModal();
+    if (this.game && this.game.player) {
+      if (this.game.player.updateHeldItem) this.game.player.updateHeldItem();
+      if (this.game.player.updateArmorVisuals) this.game.player.updateArmorVisuals();
+    }
     this.updateHotbar();
     this.updateStats();
   }
@@ -1902,8 +2071,10 @@ export class UIManager {
     const trashEl = document.getElementById('inv-trash-slot');
     if (this.pickedSource) {
       const it = this.getSlotByRef(this.pickedSource);
-      if (curEl) curEl.textContent = it ? `Selected: ${ITEMS[it.id].name} — tap slot or Trash` : '';
-      if (trashEl) trashEl.classList.toggle('ready-delete', !!it);
+      const itDef = it ? ITEMS[it.id] : null;
+      if (curEl) curEl.textContent = itDef ? `Selected: ${itDef.name} — tap slot or Trash` : '';
+      if (trashEl) trashEl.classList.toggle('ready-delete', !!itDef);
+      if (!itDef) this.pickedSource = null;
     } else {
       if (curEl) curEl.textContent = '';
       if (trashEl) trashEl.classList.remove('ready-delete');
@@ -1928,18 +2099,19 @@ export class UIManager {
     // Live Pixel-Art Steve Character Preview
     this.renderPlayerPreview();
 
-    // Classic Offhand / Shield Slot
+    // Classic Offhand / Shield Slot (bind listeners once — never cloneNode/replace mid-interaction!)
     const offEl = document.getElementById('offhand-slot');
     if (offEl) {
-      const newOff = offEl.cloneNode(false);
-      offEl.parentNode.replaceChild(newOff, offEl);
-      newOff.classList.toggle('picked', !!(this.pickedSource && this.pickedSource.type === 'offhand'));
-      if (inv.offhand) {
-        this.renderSlotContent(newOff, inv.offhand);
-      } else {
-        newOff.innerHTML = `<svg viewBox="0 0 16 16" shape-rendering="crispEdges" class="slot-placeholder-svg" aria-hidden="true"><path d="M3 2h10v6h-1v2h-1v2h-2v2H7v-2H5v-2H4V8H3V2zm1 1v5h1v2h1v2h2v1h0v-1h2v-2h1V8h1V3H4z" fill="#525252"/></svg>`;
+      if (!offEl._slotBound) {
+        offEl._slotBound = true;
+        this.attachSlotInteractions(offEl, { type: 'offhand', index: 0 });
       }
-      this.attachSlotInteractions(newOff, { type: 'offhand', index: 0 });
+      offEl.classList.toggle('picked', !!(this.pickedSource && this.pickedSource.type === 'offhand'));
+      if (inv.offhand) {
+        this.renderSlotContent(offEl, inv.offhand);
+      } else {
+        offEl.innerHTML = `<svg viewBox="0 0 16 16" shape-rendering="crispEdges" class="slot-placeholder-svg" aria-hidden="true"><path d="M3 2h10v6h-1v2h-1v2h-2v2H7v-2H5v-2H4V8H3V2zm1 1v5h1v2h1v2h2v1h0v-1h2v-2h1V8h1V3H4z" fill="#525252"/></svg>`;
+      }
     }
 
     // 2×2 Hand Crafting Grid
@@ -1997,7 +2169,9 @@ export class UIManager {
     if (curEl) {
       if (this.pickedSource) {
         const it = this.getSlotByRef(this.pickedSource);
-        curEl.textContent = it ? `— Selected: ${ITEMS[it.id].name}` : '';
+        const itDef = it ? ITEMS[it.id] : null;
+        curEl.textContent = itDef ? `— Selected: ${itDef.name}` : '';
+        if (!itDef) this.pickedSource = null;
       } else {
         curEl.textContent = '';
       }
@@ -2127,25 +2301,18 @@ export class UIManager {
           const dstRef = { type: target.dataset.slotType, index: Number(target.dataset.slotIndex) };
           if (dstRef.type !== srcRef.type || dstRef.index !== srcRef.index) {
             this.moveOrSwapSlot(srcRef, dstRef, false);
+          } else if (this._pendingModalRefresh) {
+            this.refreshActiveContainerModal();
           }
         }
+      } else if (this._pendingModalRefresh) {
+        this.refreshActiveContainerModal();
       }
     };
 
     window.addEventListener('pointerup', finishDrag);
     window.addEventListener('pointercancel', finishDrag);
-
-    // Click outside the inventory/container panel while an item is selected -> drop that item into the world!
-    for (const modalId of ['inventory-modal', 'crafting-modal', 'chest-modal', 'furnace-modal']) {
-      const mEl = document.getElementById(modalId);
-      if (!mEl) continue;
-      mEl.addEventListener('click', (e) => {
-        if (this._suppressNextClick) return;
-        if (e.target === mEl && this.pickedSource) {
-          this.dropSlotItem(this.pickedSource);
-        }
-      });
-    }
+    window.addEventListener('blur', () => this.cancelInventoryDrag());
   }
 
   cancelInventoryDrag() {
@@ -2232,7 +2399,7 @@ export class UIManager {
       return;
     }
 
-    // Armor slot validation
+    // Armor slot validation (both directions — never swap a non-armor block into an armor slot!)
     if (dstRef.type === 'armor') {
       const def = ITEMS[src.id];
       if (!def || def.armorSlot !== dstRef.index) {
@@ -2242,9 +2409,24 @@ export class UIManager {
         return;
       }
     }
+    if (srcRef.type === 'armor' && dst) {
+      const dstDef = ITEMS[dst.id];
+      if (!dstDef || dstDef.armorSlot !== srcRef.index) {
+        this.toast('Cannot equip that here');
+        this.pickedSource = null;
+        this.refreshActiveContainerModal();
+        return;
+      }
+    }
 
-    // Furnace fuel validation when dragging/placing into fuel slot
+    // Furnace fuel validation (both directions!)
     if (dstRef.type === 'furnace_fuel' && !FUEL_VALUES[src.id]) {
+      this.toast('That item cannot be used as fuel');
+      this.pickedSource = null;
+      this.refreshActiveContainerModal();
+      return;
+    }
+    if (srcRef.type === 'furnace_fuel' && dst && !FUEL_VALUES[dst.id]) {
       this.toast('That item cannot be used as fuel');
       this.pickedSource = null;
       this.refreshActiveContainerModal();
@@ -2252,18 +2434,17 @@ export class UIManager {
     }
 
     // If tapping/right-clicking into craft grid (or forceSingle) and src has >1, place 1 item for authentic Minecraft pattern crafting!
+    const srcMax = (ITEMS[src.id] && ITEMS[src.id].stackSize) || 64;
     if ((forceSingle || (singleCraft && dstRef.type === 'craft')) && src.count > 1 && (!dst || dst.id === src.id)) {
-      const max = (ITEMS[src.id] && ITEMS[src.id].stackSize) || 64;
-      if (!dst || dst.count < max) {
+      if (!dst || dst.count < srcMax) {
         src.count -= 1;
         if (!dst) this.setSlotByRef(dstRef, { ...src, count: 1 });
         else dst.count += 1;
         if (src.count <= 0) this.setSlotByRef(srcRef, null);
       }
-    } else if (dst && src.id === dst.id && (ITEMS[src.id].stackSize || 64) > 1) {
+    } else if (dst && src.id === dst.id && srcMax > 1) {
       // Merge stacks
-      const max = ITEMS[src.id].stackSize || 64;
-      const move = Math.min(max - dst.count, src.count);
+      const move = Math.min(srcMax - dst.count, src.count);
       dst.count += move;
       src.count -= move;
       if (src.count <= 0) this.setSlotByRef(srcRef, null);
@@ -2280,6 +2461,12 @@ export class UIManager {
       this.setSlotByRef(dstRef, src);
       this.setSlotByRef(srcRef, dst);
       this.pickedSource = null;
+    }
+
+    // Sync chest edits over Multiplayer when dragging/swapping in a chest!
+    if ((srcRef.type === 'chest' || dstRef.type === 'chest') && this.activeChestPos && this.game?.multiplayer?.isActive()) {
+      const chest = this.game.world.chests.get(this.activeChestPos);
+      if (chest) this.game.multiplayer.sendChest(this.activeChestPos, chest);
     }
 
     this.sound.playPop();
@@ -2567,7 +2754,7 @@ export class UIManager {
     }
   }
 
-  renderFurnaceModal() {
+  renderFurnaceModal(tickOnly = false) {
     if (!this.game || !this.activeFurnacePos) return;
     const f = this.game.world.furnaces.get(this.activeFurnacePos);
     if (!f) return;
@@ -2582,8 +2769,11 @@ export class UIManager {
     if (fuelBar) fuelBar.style.height = `${burnPct}%`;
     if (cookBar) cookBar.style.width = `${cookPct}%`;
 
-    // Never replace slot DOM nodes mid-drag during live smelting tick updates!
-    if (this._dragState && this._dragState.active) return;
+    // Never replace slot DOM nodes while pointer is down or actively dragging, or during tick-only updates if stacks are unchanged!
+    if (this._dragState) return;
+    const fSig = `${f.input ? `${f.input.id}:${f.input.count}` : ''}|${f.fuel ? `${f.fuel.id}:${f.fuel.count}` : ''}|${f.output ? `${f.output.id}:${f.output.count}` : ''}`;
+    if (tickOnly && this._lastFurnaceSig === fSig) return;
+    this._lastFurnaceSig = fSig;
 
     const resetSlotNode = (id, ref, item, onTap) => {
       const oldEl = document.getElementById(id);
@@ -2888,14 +3078,15 @@ export class UIManager {
       this._mmLastSeed = null;
     }
 
-    // Incrementally scroll-blit the cached biome grid when crossing a 12-block cell boundary
-    if (this._mmLastSeed !== world.seed || this._mmLastCx !== cx0 || this._mmLastCz !== cz0) {
+    // Incrementally scroll-blit the cached biome grid when crossing a 12-block cell boundary (or switching dimension!)
+    const dim = world.dimension || 'overworld';
+    if (this._mmLastSeed !== world.seed || this._mmLastDim !== dim || this._mmLastCx !== cx0 || this._mmLastCz !== cz0) {
       const bctx = this._mmBgCtx;
       const cols = Math.ceil(bgW / step);
       const rows = Math.ceil(bgH / step);
       let validMinX = 0, validMaxX = 0, validMinY = 0, validMaxY = 0;
 
-      if (this._mmLastSeed === world.seed && typeof this._mmLastCx === 'number') {
+      if (this._mmLastSeed === world.seed && this._mmLastDim === dim && typeof this._mmLastCx === 'number') {
         const dxCells = Math.round((cx0 - this._mmLastCx) / cellWorld);
         const dzCells = Math.round((cz0 - this._mmLastCz) / cellWorld);
         if (Math.abs(dxCells) < cols && Math.abs(dzCells) < rows) {
@@ -2911,6 +3102,7 @@ export class UIManager {
       }
 
       this._mmLastSeed = world.seed;
+      this._mmLastDim = dim;
       this._mmLastCx = cx0;
       this._mmLastCz = cz0;
 
@@ -3076,14 +3268,52 @@ export class UIManager {
       scene.add(hemi, key, rim);
 
       const steve = createSteveModel(this.textures, getSavedPlayerSkin());
+      // Clone all CanvasTextures onto dedicated Title-WebGL-context textures so the title preview NEVER shares
+      // GPU texture handles with the main game WebGLRenderer (prevents skin glitching/disappearing on world exit!).
+      const clonedTexMap = new Map();
+      const isolateTex = (t) => {
+        if (!t || !t.image) return t;
+        if (clonedTexMap.has(t)) return clonedTexMap.get(t);
+        const nt = new THREE.CanvasTexture(t.image);
+        nt.magFilter = THREE.NearestFilter;
+        nt.minFilter = THREE.NearestFilter;
+        nt.colorSpace = THREE.SRGBColorSpace;
+        nt.generateMipmaps = false;
+        nt.wrapS = t.wrapS;
+        nt.wrapT = t.wrapT;
+        nt.needsUpdate = true;
+        clonedTexMap.set(t, nt);
+        return nt;
+      };
+      steve.root.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && m.map) {
+            m.map = isolateTex(m.map);
+            m.needsUpdate = true;
+          }
+        }
+      });
+      steve._titleClonedTextures = clonedTexMap;
       steve.root.rotation.y = Math.PI;
       // Hold a crisp 3D Diamond Pickaxe on the Main Menu showcase so 3D held tools shine right away!
       if (ITEMS.diamond_pickaxe) {
         updateHeldItemRig(steve.heldRig, ITEMS.diamond_pickaxe, this.textures, false);
+        steve.heldRig.traverse((obj) => {
+          if (!obj.isMesh || !obj.material) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m && m.map) {
+              m.map = isolateTex(m.map);
+              m.needsUpdate = true;
+            }
+          }
+        });
       }
       scene.add(steve.root);
 
-      this._title3d = { renderer, scene, camera, steve };
+      this._title3d = { renderer, scene, camera, steve, canvas };
       return this._title3d;
     } catch {
       return null;
@@ -3108,7 +3338,13 @@ export class UIManager {
     if (!ctx3d) return;
     this._title3d = null;
     try {
-      const { renderer, scene } = ctx3d;
+      const { renderer, scene, steve, canvas } = ctx3d;
+      if (steve && steve._titleClonedTextures) {
+        for (const nt of steve._titleClonedTextures.values()) {
+          nt.dispose?.();
+        }
+        steve._titleClonedTextures.clear();
+      }
       if (scene) {
         scene.traverse((obj) => {
           if (obj.isMesh) {
@@ -3126,6 +3362,13 @@ export class UIManager {
         if (gl && gl.getExtension) {
           gl.getExtension('WEBGL_lose_context')?.loseContext();
         }
+      }
+      // Replace the old <canvas> element whose WebGL context was just explicitly lost with a pristine fresh <canvas>
+      // so returning to the Title Screen after exiting a world ALWAYS creates a clean live WebGL context!
+      const oldCanvas = canvas || document.getElementById('title-player-canvas');
+      if (oldCanvas && oldCanvas.parentNode) {
+        const fresh = oldCanvas.cloneNode(false);
+        oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
       }
     } catch {}
   }
@@ -3192,7 +3435,32 @@ export class UIManager {
   setPlayerSkin(skinId) {
     const valid = savePlayerSkin(skinId);
     this._titleWaveAnim = 1.0;
-    if (this._title3d?.steve) updateSteveSkin(this._title3d.steve, valid);
+    if (this._title3d?.steve) {
+      updateSteveSkin(this._title3d.steve, valid);
+      // Re-isolate updated skin textures into Title WebGL context so switching skins after world exit never glitches!
+      const clonedMap = this._title3d.steve._titleClonedTextures || new Map();
+      this._title3d.steve._titleClonedTextures = clonedMap;
+      this._title3d.steve.root.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && m.map && m.map.image) {
+            let nt = clonedMap.get(m.map);
+            if (!nt) {
+              nt = new THREE.CanvasTexture(m.map.image);
+              nt.magFilter = THREE.NearestFilter;
+              nt.minFilter = THREE.NearestFilter;
+              nt.colorSpace = THREE.SRGBColorSpace;
+              nt.generateMipmaps = false;
+              nt.needsUpdate = true;
+              clonedMap.set(m.map, nt);
+            }
+            m.map = nt;
+            m.needsUpdate = true;
+          }
+        }
+      });
+    }
     if (this._inv3d?.steve) updateSteveSkin(this._inv3d.steve, valid);
     if (this.game?.player) this.game.player.setSkin(valid);
     if (this.game?.multiplayer) this.game.multiplayer.playerSkin = valid;

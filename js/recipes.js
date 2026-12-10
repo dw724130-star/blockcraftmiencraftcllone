@@ -21,7 +21,10 @@ export const SMELTING_RECIPES = {
   acacia_log: 'coal',
   jungle_log: 'coal',
   cherry_log: 'coal',
-  red_sand: 'glass'
+  red_sand: 'glass',
+  netherrack: 'nether_bricks',
+  nether_gold_ore: 'gold_ingot',
+  nether_quartz_ore: 'quartz'
 };
 
 // Ore-only auto-smelting map used by the Auto-Smelt mod (never smelts wood, sand, or stone!)
@@ -34,6 +37,7 @@ export const AUTO_SMELT_ORES = {
 
 export const FUEL_VALUES = {
   coal: 80,
+  blaze_rod: 120,
   lava_bucket: 200,
   oak_planks: 15,
   birch_planks: 15,
@@ -84,6 +88,8 @@ const RAW_RECIPES = [
   // Authentic Minecraft 2x2 Basics & Building Blocks
   { out: 'oak_planks', count: 4, ingredients: { oak_log: 1 } },
   { out: 'birch_planks', count: 4, ingredients: { birch_log: 1 } },
+  { out: 'crimson_planks', count: 4, ingredients: { crimson_stem: 1 } },
+  { out: 'warped_planks', count: 4, ingredients: { warped_stem: 1 } },
   { out: 'spruce_planks', count: 4, ingredients: { spruce_log: 1 } },
   { out: 'acacia_planks', count: 4, ingredients: { acacia_log: 1 } },
   { out: 'jungle_planks', count: 4, ingredients: { jungle_log: 1 } },
@@ -116,6 +122,8 @@ const RAW_RECIPES = [
   { out: 'cherry_fence_gate', count: 1, table: true, pattern: ['SPS', 'SPS'], map: { P: 'cherry_planks', S: 'stick' } },
   { out: 'sandstone', count: 1, pattern: ['SS', 'SS'], map: { S: 'sand' } },
   { out: 'stone_bricks', count: 4, pattern: ['SS', 'SS'], map: { S: 'stone' } },
+  { out: 'quartz_block', count: 1, pattern: ['QQ', 'QQ'], map: { Q: 'quartz' } },
+  { out: 'nether_bricks', count: 4, pattern: ['NN', 'NN'], map: { N: 'netherrack' } },
 
   // Authentic Minecraft 3x3 Utility, Food & Redstone/Explosives
   { out: 'furnace', count: 1, table: true, pattern: ['CCC', 'C C', 'CCC'], map: { C: 'cobblestone' } },
@@ -181,7 +189,7 @@ for (const am of ARMOR_RECIPES) {
   );
 }
 
-export const PLANK_TYPES = ['oak_planks', 'birch_planks', 'spruce_planks', 'acacia_planks', 'jungle_planks', 'cherry_planks'];
+export const PLANK_TYPES = ['oak_planks', 'birch_planks', 'spruce_planks', 'acacia_planks', 'jungle_planks', 'cherry_planks', 'crimson_planks', 'warped_planks'];
 export const WOOL_TYPES = ['wool_white', 'wool_red', 'wool_blue', 'wool_green', 'wool_yellow'];
 
 export function matchesItemTag(itemId, req) {

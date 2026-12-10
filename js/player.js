@@ -678,8 +678,12 @@ export class Player {
     this.inLava = false;
     this.headInLava = false;
     this.inFire = false;
+    this.inNetherPortal = false;
+    this.portalTimer = 0;
+    this.portalCooldown = 0;
     this.burnTimer = 0;
     this._burnTick = 0;
+    this._magmaTick = 0;
     this.flying = false;
     this.sneaking = false;
     this.sprinting = false;
@@ -706,6 +710,7 @@ export class Player {
     this.hurtTimer = 0;
     this.fallStartY = null;
     this.hungerTimer = 0;
+    this.starveTimer = 0;
     this.regenTimer = 0;
     this.drownTimer = 0;
     this.stepDist = 0;
@@ -1091,6 +1096,7 @@ export class Player {
     const nowInWater = this._isWaterOrLogged(this.pos.x, this.pos.y + 0.2, this.pos.z, feetBlock);
     const nowInLava = feetBlock === BLOCK.LAVA || waistBlock === BLOCK.LAVA || headBlock === BLOCK.LAVA;
     const nowInFire = feetBlock === BLOCK.FIRE || waistBlock === BLOCK.FIRE;
+    const nowInPortal = feetBlock === BLOCK.NETHER_PORTAL || waistBlock === BLOCK.NETHER_PORTAL || headBlock === BLOCK.NETHER_PORTAL;
     if (nowInWater && !this.wasInWater && this.sound.playSplash) {
       this.sound.playSplash();
     }
@@ -1100,8 +1106,18 @@ export class Player {
     this.inLava = nowInLava;
     this.headInLava = headBlock === BLOCK.LAVA;
     this.inFire = nowInFire;
+    this.inNetherPortal = nowInPortal;
+    if (this.portalCooldown > 0) this.portalCooldown = Math.max(0, this.portalCooldown - dt);
+    if (nowInPortal && this.portalCooldown <= 0) {
+      this.portalTimer = Math.min(2.5, this.portalTimer + dt);
+    } else {
+      this.portalTimer = Math.max(0, this.portalTimer - dt * 2.4);
+    }
     if (nowInWater) this.burnTimer = 0;
     const onLadder = feetBlock === BLOCK.LADDER || waistBlock === BLOCK.LADDER || headBlock === BLOCK.LADDER;
+    const underFeetBlock = this.world.getBlock(Math.floor(this.pos.x), Math.floor(this.pos.y - 0.15), Math.floor(this.pos.z));
+    const onSoulSand = this.onGround && !this.flying && underFeetBlock === BLOCK.SOUL_SAND;
+    const onMagmaBlock = this.onGround && !this.flying && underFeetBlock === BLOCK.MAGMA_BLOCK;
 
     this.sneaking = input.sneak && !this.flying;
     this.sprinting = input.sprint && input.moveForward > 0.4 && !this.sneaking && !this.isEating && (this.mode === 'creative' || this.hunger > 4);
@@ -1122,6 +1138,7 @@ export class Player {
     else if (this.sprinting) speed = superMob ? 8.6 : 6.5;
     else if (this.inWater) speed = 3.2;
     if (this.isEating && !this.flying) speed *= 0.48;
+    if (onSoulSand) speed *= 0.58;
     if (hasSpeed && !this.flying) speed *= 1.55;
 
     const targetVx = moveX * speed;
@@ -1325,6 +1342,17 @@ export class Player {
         this._burnTick = 0;
       }
 
+      // Magma Block floor damage (sneaking protects feet, authentic Minecraft!)
+      if (onMagmaBlock && !this.sneaking) {
+        this._magmaTick += dt;
+        if (this._magmaTick >= 1.1) {
+          this._magmaTick = 0;
+          this.takeDamage(1, 'Cooked on Magma Block');
+        }
+      } else {
+        this._magmaTick = 0;
+      }
+
       // Drowning
       if (this.headInWater) {
         this.air = Math.max(0, this.air - dt * 1.1);
@@ -1357,20 +1385,25 @@ export class Player {
         const diffHungerMul = difficulty === 'easy' ? 0.75 : (difficulty === 'hard' ? 1.45 : 1.0);
         const effHungerMul = diffHungerMul * hungerRate;
         const drain = this.sprinting ? 0.09 : (horizSpeed > 0.5 ? 0.025 : 0.008);
-        if (effHungerMul > 0) {
+        if (effHungerMul > 0 && this.hunger > 0) {
           this.hungerTimer += dt * drain * effHungerMul;
-        }
-        if (this.hungerTimer >= 1.0) {
-          this.hungerTimer = 0;
-          if (this.hunger > 0) {
+          if (this.hungerTimer >= 1.0) {
+            this.hungerTimer = 0;
             this.hunger = Math.max(0, this.hunger - 0.5);
             if (this.onHudDirty) this.onHudDirty();
-          } else {
-            const minStarveHp = difficulty === 'hard' ? 0 : (difficulty === 'normal' ? 1 : 10);
-            if (this.hp > minStarveHp) {
-              this.takeDamage(1, 'Starved');
-            }
           }
+        }
+
+        // Authentic Minecraft Starvation Damage: as soon as 0 hunger bars remain, take 1 HP damage every ~3.5s!
+        if (this.hunger <= 0) {
+          const starveInterval = difficulty === 'hard' ? 3.0 : (difficulty === 'easy' ? 4.2 : 3.5);
+          this.starveTimer = (this.starveTimer || 0) + dt;
+          if (this.starveTimer >= starveInterval) {
+            this.starveTimer = 0;
+            this.takeDamage(1, 'Starved to death');
+          }
+        } else {
+          this.starveTimer = 0;
         }
 
         // Natural Health Regeneration when well-fed

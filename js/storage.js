@@ -113,6 +113,7 @@ export const DEFAULT_SETTINGS = {
   farmSpeed: 1.0,      // Crop / Wheat growth speed multiplier (0.5x .. 10x)
   generateStructures: true,
   bonusChest: false,
+  keepInventory: false,
   controlStyle: 'joystick', // 'joystick' | 'dpad'
   showCoords: true,
   showTouch: true,
@@ -120,6 +121,7 @@ export const DEFAULT_SETTINGS = {
   minecraftUI: true,   // Classic Minecraft pixel bevel UI theme (revertable)
   largeUI: true,       // Larger iPad-friendly UI scale (revertable)
   shaders: TOUCH_DEFAULT ? 'medium' : 'ultra',    // 'low' | 'medium' | 'high' | 'ultra'
+  transparentLeaves: true, // Fancy transparent alpha-cutout leaves vs fast opaque leaves
   adaptiveQuality: true, // Dynamic resolution scaling for Apple Silicon iPad smoothness
   biomeEffects: true,  // Biome ambient particles & atmosphere
   allowCheats: false,  // Enable / disable cheat commands & creative shortcuts

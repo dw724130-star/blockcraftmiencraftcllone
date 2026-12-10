@@ -140,7 +140,29 @@ export const BLOCK = {
   DIORITE_STAIRS: 134,
   ANDESITE_STAIRS: 135,
   TUFF_STAIRS: 136,
-  BASALT_STAIRS: 137
+  BASALT_STAIRS: 137,
+  // Authentic Nether Dimension Blocks & Swirling Portal!
+  NETHERRACK: 138,
+  SOUL_SAND: 139,
+  NETHER_BRICKS: 140,
+  NETHER_QUARTZ_ORE: 141,
+  NETHER_GOLD_ORE: 142,
+  MAGMA_BLOCK: 143,
+  CRIMSON_NYLIUM: 144,
+  CRIMSON_STEM: 145,
+  NETHER_WART_BLOCK: 146,
+  SHROOMLIGHT: 147,
+  QUARTZ_BLOCK: 148,
+  NETHER_PORTAL: 149,
+  WARPED_NYLIUM: 150,
+  WARPED_STEM: 151,
+  CRIMSON_PLANKS: 152,
+  WARPED_PLANKS: 153,
+  CRIMSON_LEAVES: 154,
+  WARPED_LEAVES: 155,
+  SOUL_SOIL: 156,
+  BONE_BLOCK: 157,
+  BLAZE_SPAWNER: 158
 };
 
 // Block numeric ID -> string item key
@@ -370,6 +392,92 @@ regBlock(BLOCK.BASALT, 'basalt', {
   faces: { top: 'basalt_top', side: 'basalt_side', bottom: 'basalt_top' }
 });
 
+// --- AUTHENTIC NETHER DIMENSION BLOCKS ---
+regBlock(BLOCK.NETHERRACK, 'netherrack', {
+  name: 'Netherrack', hardness: 0.7, tool: 'pickaxe', minTier: 0, sound: 'stone',
+  faces: { all: 'netherrack' }
+});
+regBlock(BLOCK.SOUL_SAND, 'soul_sand', {
+  name: 'Soul Sand', hardness: 0.75, tool: 'shovel', sound: 'sand',
+  faces: { all: 'soul_sand' }
+});
+regBlock(BLOCK.NETHER_BRICKS, 'nether_bricks', {
+  name: 'Nether Bricks', hardness: 3.0, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  faces: { all: 'nether_bricks' }
+});
+regBlock(BLOCK.NETHER_QUARTZ_ORE, 'nether_quartz_ore', {
+  name: 'Nether Quartz Ore', hardness: 2.4, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  drop: 'quartz', faces: { all: 'nether_quartz_ore' }
+});
+regBlock(BLOCK.NETHER_GOLD_ORE, 'nether_gold_ore', {
+  name: 'Nether Gold Ore', hardness: 2.4, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  drop: 'raw_gold', faces: { all: 'nether_gold_ore' }
+});
+regBlock(BLOCK.MAGMA_BLOCK, 'magma_block', {
+  name: 'Magma Block', hardness: 1.5, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  light: 10, faces: { all: 'magma_block' }
+});
+regBlock(BLOCK.CRIMSON_NYLIUM, 'crimson_nylium', {
+  name: 'Crimson Nylium', hardness: 0.9, tool: 'pickaxe', minTier: 0, sound: 'stone',
+  drop: 'netherrack', faces: { top: 'crimson_nylium_top', side: 'crimson_nylium_side', bottom: 'netherrack' }
+});
+regBlock(BLOCK.CRIMSON_STEM, 'crimson_stem', {
+  name: 'Crimson Wood', hardness: 1.8, tool: 'axe', sound: 'wood',
+  faces: { top: 'crimson_stem_top', side: 'crimson_stem_side', bottom: 'crimson_stem_top' }
+});
+regBlock(BLOCK.WARPED_STEM, 'warped_stem', {
+  name: 'Warped Wood', hardness: 1.8, tool: 'axe', sound: 'wood',
+  faces: { top: 'warped_stem_top', side: 'warped_stem_side', bottom: 'warped_stem_top' }
+});
+regBlock(BLOCK.CRIMSON_PLANKS, 'crimson_planks', {
+  name: 'Crimson Planks', hardness: 1.5, tool: 'axe', sound: 'wood',
+  faces: { all: 'crimson_planks' }
+});
+regBlock(BLOCK.WARPED_PLANKS, 'warped_planks', {
+  name: 'Warped Planks', hardness: 1.5, tool: 'axe', sound: 'wood',
+  faces: { all: 'warped_planks' }
+});
+regBlock(BLOCK.CRIMSON_LEAVES, 'crimson_leaves', {
+  name: 'Crimson Leaves', hardness: 0.35, transparent: true, sound: 'grass',
+  drop: 'crimson_leaves', faces: { all: 'crimson_leaves' }
+});
+regBlock(BLOCK.WARPED_LEAVES, 'warped_leaves', {
+  name: 'Warped Leaves', hardness: 0.35, transparent: true, sound: 'grass',
+  drop: 'warped_leaves', faces: { all: 'warped_leaves' }
+});
+regBlock(BLOCK.WARPED_NYLIUM, 'warped_nylium', {
+  name: 'Warped Nylium', hardness: 0.9, tool: 'pickaxe', minTier: 0, sound: 'stone',
+  drop: 'netherrack', faces: { top: 'warped_nylium_top', side: 'warped_nylium_side', bottom: 'netherrack' }
+});
+regBlock(BLOCK.SOUL_SOIL, 'soul_soil', {
+  name: 'Soul Soil', hardness: 0.65, tool: 'shovel', sound: 'dirt',
+  faces: { all: 'soul_soil' }
+});
+regBlock(BLOCK.BONE_BLOCK, 'bone_block', {
+  name: 'Bone Block', hardness: 1.8, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  faces: { top: 'bone_block_top', side: 'bone_block_side', bottom: 'bone_block_top' }
+});
+regBlock(BLOCK.BLAZE_SPAWNER, 'blaze_spawner', {
+  name: 'Blaze Spawner', hardness: 4.5, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  transparent: true, light: 12, drop: null, xp: 18, faces: { all: 'blaze_spawner' }
+});
+regBlock(BLOCK.NETHER_WART_BLOCK, 'nether_wart_block', {
+  name: 'Nether Wart Block', hardness: 0.9, tool: 'hoe', sound: 'grass',
+  faces: { all: 'nether_wart_block' }
+});
+regBlock(BLOCK.SHROOMLIGHT, 'shroomlight', {
+  name: 'Shroomlight', hardness: 0.9, sound: 'grass', light: 15,
+  faces: { all: 'shroomlight' }
+});
+regBlock(BLOCK.QUARTZ_BLOCK, 'quartz_block', {
+  name: 'Block of Quartz', hardness: 2.0, tool: 'pickaxe', minTier: 1, sound: 'stone',
+  faces: { all: 'quartz_block' }
+});
+regBlock(BLOCK.NETHER_PORTAL, 'nether_portal', {
+  name: 'Nether Portal', solid: false, transparent: true, light: 14, hardness: -1,
+  sound: 'glass', drop: null, hiddenFromCreative: true, faces: { all: 'nether_portal' }
+});
+
 // --- STAIRS FOR EVERY MATERIAL (Woods, Classic Stones, Masonry, Deepslate & All 5 New Stones!) ---
 export const STAIR_DEFS = [
   { key: 'oak',               label: 'Oak',               id: BLOCK.OAK_STAIRS,               mat: 'oak_planks',        isWood: true,  hardness: 1.6, minTier: 0, faces: { all: 'oak_planks' } },
@@ -409,6 +517,9 @@ for (const st of STAIR_DEFS) {
 // --- MATERIALS & FOOD ---
 regItem('stick', { name: 'Stick', icon: 'stick' });
 regItem('coal', { name: 'Coal', icon: 'coal', fuel: 80 });
+regItem('quartz', { name: 'Nether Quartz', icon: 'quartz' });
+regItem('blaze_rod', { name: 'Blaze Rod', icon: 'blaze_rod', fuel: 120 });
+regItem('ender_pearl', { name: 'Ender Pearl', stackSize: 16, icon: 'ender_pearl' });
 regItem('flint', { name: 'Flint', icon: 'flint' });
 regItem('flint_and_steel', { name: 'Flint and Steel', stackSize: 1, toolType: 'flint_and_steel', durability: 64, icon: 'flint_and_steel' });
 regItem('shears', { name: 'Shears', stackSize: 1, toolType: 'shears', durability: 238, speed: 5.0, icon: 'shears' });
@@ -528,7 +639,12 @@ export const SPAWN_EGG_DEFS = [
   { mob: 'zombie',     name: 'Zombie',       base: '#00afaf', spot: '#799c65' },
   { mob: 'skeleton',   name: 'Skeleton',     base: '#c1c1c1', spot: '#494949' },
   { mob: 'creeper',    name: 'Creeper',      base: '#0da70b', spot: '#000000' },
-  { mob: 'spider',     name: 'Night Spider', base: '#342d27', spot: '#a80e0e' }
+  { mob: 'spider',     name: 'Night Spider', base: '#342d27', spot: '#a80e0e' },
+  { mob: 'zombified_piglin', name: 'Zombified Piglin', base: '#ea9393', spot: '#4c7129' },
+  { mob: 'blaze',            name: 'Blaze',            base: '#f6b201', spot: '#fff87e' },
+  { mob: 'ghast',            name: 'Ghast',            base: '#f9f9f9', spot: '#bcbcbc' },
+  { mob: 'wither_skeleton',  name: 'Wither Skeleton',  base: '#141414', spot: '#474d4d' },
+  { mob: 'enderman',         name: 'Enderman',         base: '#161616', spot: '#cc00fa' }
 ];
 
 for (const eg of SPAWN_EGG_DEFS) {
@@ -673,10 +789,10 @@ export function getItemCategory(def) {
   if (def.isDoor || def.isFenceGate) return 'utility';
   if (def.isFence || def.isStair) return 'building';
   const id = def.id;
-  if (['crafting_table', 'furnace', 'chest', 'bed', 'tnt', 'torch', 'bookshelf', 'ladder', 'glowstone', 'glass'].includes(id)) {
+  if (['crafting_table', 'furnace', 'chest', 'bed', 'tnt', 'torch', 'bookshelf', 'ladder', 'glowstone', 'shroomlight', 'glass', 'blaze_spawner'].includes(id)) {
     return 'utility';
   }
-  if (['grass', 'savanna_grass', 'jungle_grass', 'swamp_grass', 'dirt', 'dirt_path', 'mud', 'sand', 'red_sand', 'gravel', 'water', 'oak_log', 'oak_leaves', 'birch_log', 'birch_leaves', 'spruce_log', 'spruce_leaves', 'acacia_log', 'acacia_leaves', 'jungle_log', 'jungle_leaves', 'cherry_log', 'cherry_leaves', 'cactus', 'snow', 'ice', 'packed_ice', 'tall_grass', 'flower_red', 'flower_yellow', 'farmland', 'coal_ore', 'iron_ore', 'gold_ore', 'diamond_ore'].includes(id)) {
+  if (['grass', 'savanna_grass', 'jungle_grass', 'swamp_grass', 'dirt', 'dirt_path', 'mud', 'sand', 'red_sand', 'gravel', 'water', 'oak_log', 'oak_leaves', 'birch_log', 'birch_leaves', 'spruce_log', 'spruce_leaves', 'acacia_log', 'acacia_leaves', 'jungle_log', 'jungle_leaves', 'cherry_log', 'cherry_leaves', 'cactus', 'snow', 'ice', 'packed_ice', 'tall_grass', 'flower_red', 'flower_yellow', 'farmland', 'coal_ore', 'iron_ore', 'gold_ore', 'diamond_ore', 'netherrack', 'soul_sand', 'soul_soil', 'bone_block', 'crimson_nylium', 'warped_nylium', 'crimson_stem', 'warped_stem', 'crimson_leaves', 'warped_leaves', 'nether_wart_block', 'magma_block', 'nether_quartz_ore', 'nether_gold_ore'].includes(id)) {
     return 'nature';
   }
   return 'building';

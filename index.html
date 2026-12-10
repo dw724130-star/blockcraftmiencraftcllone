@@ -14,33 +14,33 @@
   <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link rel="stylesheet" href="css/style.css?v=63" />
+  <link rel="stylesheet" href="css/style.css?v=70" />
   <script type="importmap">
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "./js/blocks.js": "./js/blocks.js?v=63",
-        "./js/textures.js": "./js/textures.js?v=63",
-        "./js/mods.js": "./js/mods.js?v=63",
-        "./js/inventory.js": "./js/inventory.js?v=63",
-        "./js/recipes.js": "./js/recipes.js?v=63",
-        "./js/lod-mesher.js": "./js/lod-mesher.js?v=63",
-        "./js/world-pool.js": "./js/world-pool.js?v=63",
-        "./js/world-worker.js": "./js/world-worker.js?v=63",
-        "./js/noise.js": "./js/noise.js?v=63",
-        "./js/voxel-gi.js": "./js/voxel-gi.js?v=63",
-        "./js/world.js": "./js/world.js?v=63",
-        "./js/mobs.js": "./js/mobs.js?v=63",
-        "./js/player.js": "./js/player.js?v=63",
-        "./js/effects.js": "./js/effects.js?v=63",
-        "./js/audio.js": "./js/audio.js?v=63",
-        "./js/ui.js": "./js/ui.js?v=63",
-        "./js/controls.js": "./js/controls.js?v=63",
-        "./js/sky.js": "./js/sky.js?v=63",
-        "./js/postfx.js": "./js/postfx.js?v=63",
-        "./js/panorama.js": "./js/panorama.js?v=63",
-        "./js/multiplayer.js": "./js/multiplayer.js?v=63",
-        "./js/storage.js": "./js/storage.js?v=63"
+        "./js/blocks.js": "./js/blocks.js?v=70",
+        "./js/textures.js": "./js/textures.js?v=70",
+        "./js/mods.js": "./js/mods.js?v=70",
+        "./js/inventory.js": "./js/inventory.js?v=70",
+        "./js/recipes.js": "./js/recipes.js?v=70",
+        "./js/lod-mesher.js": "./js/lod-mesher.js?v=70",
+        "./js/world-pool.js": "./js/world-pool.js?v=70",
+        "./js/world-worker.js": "./js/world-worker.js?v=70",
+        "./js/noise.js": "./js/noise.js?v=70",
+        "./js/voxel-gi.js": "./js/voxel-gi.js?v=70",
+        "./js/world.js": "./js/world.js?v=70",
+        "./js/mobs.js": "./js/mobs.js?v=70",
+        "./js/player.js": "./js/player.js?v=70",
+        "./js/effects.js": "./js/effects.js?v=70",
+        "./js/audio.js": "./js/audio.js?v=70",
+        "./js/ui.js": "./js/ui.js?v=70",
+        "./js/controls.js": "./js/controls.js?v=70",
+        "./js/sky.js": "./js/sky.js?v=70",
+        "./js/postfx.js": "./js/postfx.js?v=70",
+        "./js/panorama.js": "./js/panorama.js?v=70",
+        "./js/multiplayer.js": "./js/multiplayer.js?v=70",
+        "./js/storage.js": "./js/storage.js?v=70"
       }
     }
   </script>
@@ -66,10 +66,13 @@
   <div id="lava-overlay" class="screen-fx hidden"></div>
   <div id="fire-overlay" class="screen-fx hidden">
     <div class="fire-glow"></div>
+    <div class="fire-embers"></div>
     <div class="fire-flames fire-flames-back"></div>
+    <div class="fire-flames fire-flames-mid"></div>
     <div class="fire-flames fire-flames-front"></div>
   </div>
   <div id="damage-overlay" class="screen-fx hidden"></div>
+  <div id="portal-overlay" class="screen-fx portal-overlay hidden"></div>
   <div id="sleep-overlay" class="screen-fx sleep-overlay hidden">
     <div class="sleep-card">
       <img class="px-ui-icon sleep-bed-px" data-px-icon="bed" alt="" />
@@ -259,9 +262,13 @@
               <button type="button" id="cw-btn-hunger-rate" class="mc-stone-btn cw-opt-btn">Hunger Speed: Normal (1.0×)</button>
               <div class="cw-opt-sub">Controls how quickly hunger drains</div>
             </div>
-            <div class="cw-option-cell cw-span-2">
+            <div class="cw-option-cell">
               <button type="button" id="cw-btn-farm-speed" class="mc-stone-btn cw-opt-btn">Farm Speed: Normal (1.0×)</button>
               <div class="cw-opt-sub">Wheat &amp; crop growth speed multiplier</div>
+            </div>
+            <div class="cw-option-cell">
+              <button type="button" id="cw-btn-keep-inv" class="mc-stone-btn cw-opt-btn">Keep Inventory: OFF</button>
+              <div class="cw-opt-sub">Keep items, armor &amp; XP when you die</div>
             </div>
             <div class="cw-option-cell">
               <button type="button" id="cw-btn-world-border" class="mc-stone-btn cw-opt-btn">World Border: OFF</button>
@@ -396,6 +403,14 @@
           <div class="setting-row inline">
             <label for="title-set-show-coords">Show Coordinates</label>
             <input type="checkbox" id="title-set-show-coords" checked />
+          </div>
+          <div class="setting-row inline">
+            <label for="title-set-transparent-leaves">Transparent Leaves</label>
+            <input type="checkbox" id="title-set-transparent-leaves" checked />
+          </div>
+          <div class="setting-row inline">
+            <label for="title-set-keep-inventory">Keep Inventory on Death</label>
+            <input type="checkbox" id="title-set-keep-inventory" />
           </div>
           <div class="setting-row">
             <label>Render Distance: <strong id="title-val-render-dist">6</strong> chunks</label>
@@ -1025,6 +1040,14 @@
             <input type="checkbox" id="set-show-coords" checked />
           </div>
           <div class="setting-row inline">
+            <label for="set-transparent-leaves">Transparent Leaves</label>
+            <input type="checkbox" id="set-transparent-leaves" checked />
+          </div>
+          <div class="setting-row inline">
+            <label for="set-keep-inventory">Keep Inventory on Death</label>
+            <input type="checkbox" id="set-keep-inventory" />
+          </div>
+          <div class="setting-row inline">
             <label>Show Touch Controls</label>
             <input type="checkbox" id="set-show-touch" checked />
           </div>
@@ -1166,6 +1189,6 @@
   <!-- Floating Inventory Drag Ghost -->
   <div id="drag-ghost" class="drag-ghost hidden"></div>
 
-  <script type="module" src="js/main.js?v=63"></script>
+  <script type="module" src="js/main.js?v=70"></script>
 </body>
 </html>

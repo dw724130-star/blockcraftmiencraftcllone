@@ -26,6 +26,7 @@ export class SkySystem {
     this.dayCount = 1;
     this.dayLengthSeconds = 540; // 9 real minutes per Minecraft day
     this.weather = 'clear'; // 'clear' | 'rain'
+    this.dimension = 'overworld'; // 'overworld' | 'nether'
     this.shaderMode = 'ultra';
     this.biomeEffects = true;
     this.cloudTime = 0;
@@ -576,6 +577,14 @@ export class SkySystem {
     return this._shaderParams;
   }
 
+  setDimension(dim) {
+    this.dimension = dim === 'nether' ? 'nether' : 'overworld';
+    const isNether = this.dimension === 'nether';
+    if (this.skyDome) this.skyDome.visible = !isNether;
+    if (this.stars) this.stars.visible = !isNether;
+    if (this.rainPoints) this.rainPoints.visible = !isNether && this.weather === 'rain';
+  }
+
   update(dt, playerPos, biome = 'Plains') {
     this.time += dt / this.dayLengthSeconds;
     if (this.time >= 1.0) {
@@ -587,6 +596,55 @@ export class SkySystem {
 
     // Keep sky dome strictly centered on the player/camera in all 3 axes!
     this.skyGroup.position.set(playerPos.x, playerPos.y, playerPos.z);
+
+    // Dedicated Volcanic Crimson Nether Dimension Atmosphere (zero sun/moon/rain, dramatic ember cavern fog & warm lighting!)
+    if (this.dimension === 'nether') {
+      const tmp = this._tmp;
+      const isSoul = biome === 'Soul Sand Valley';
+      const isWarped = biome === 'Warped Forest';
+      const isCrimson = biome === 'Crimson Forest';
+      const isBasalt = biome === 'Basalt Deltas';
+      const topHex = isWarped ? 0x0b2530 : (isSoul ? 0x14222c : (isCrimson ? 0x3b090c : (isBasalt ? 0x262126 : 0x2e0806)));
+      const midHex = isWarped ? 0x113d4c : (isSoul ? 0x1e3847 : (isCrimson ? 0x571115 : (isBasalt ? 0x3b3238 : 0x47100b)));
+      const horHex = isWarped ? 0x185766 : (isSoul ? 0x2a4f61 : (isCrimson ? 0x6e181b : (isBasalt ? 0x4d4147 : 0x5c180f)));
+
+      this.skyUniforms.uTopColor.value.setHex(topHex);
+      this.skyUniforms.uMidColor.value.setHex(midHex);
+      this.skyUniforms.uHorizonColor.value.setHex(horHex);
+      this.skyUniforms.uSunsetColor.value.setHex(isWarped ? 0x2be0cf : 0xff5a1f);
+      this.skyUniforms.uSunColor.value.setHex(isWarped ? 0x62f2e4 : 0xff8c42);
+      this.skyUniforms.uSunDir.value.set(0.25, 0.92, -0.25).normalize();
+      this.skyUniforms.uMoonDir.value.set(-0.25, -0.92, 0.25).normalize();
+      this.skyUniforms.uDayFactor.value = 0.0;
+      this.skyUniforms.uSunsetFactor.value = 0.0;
+      this.skyUniforms.uRainFactor.value = 0.0;
+      this.skyUniforms.uWetness.value = 0.0;
+
+      this.skyColor.setHex(horHex);
+      this.scene.background = this.skyColor;
+      this.fog.color.setHex(horHex);
+      this.fog.near = 24;
+      this.fog.far = 112;
+
+      this.sunLight.intensity = 0.52;
+      this.sunLight.color.setHex(isWarped ? 0x5ce8db : (isSoul ? 0x7ec8e3 : 0xff7b42));
+      this._shadowDir.set(0.25, 0.92, -0.25).normalize();
+      this._positionShadowCascade(this.sunLight, playerPos, this._shadowDir, this._nearExtent, this.sunLight.shadow.mapSize.x, 70);
+
+      this.hemiLight.color.setHex(isWarped ? 0x4ed9cc : (isSoul ? 0x6cb4cc : (isCrimson ? 0xff7866 : 0xff8a5c)));
+      this.hemiLight.groundColor.setHex(isWarped ? 0x153b42 : (isSoul ? 0x24333b : 0x5c1c12));
+      this.hemiLight.intensity = 1.08;
+
+      this.fillLight.color.setHex(isWarped ? 0x2ec4ba : (isSoul ? 0x4ca6c4 : 0xff5a2b));
+      this.fillLight.position.set(-24, -18, 24);
+      this.fillLight.intensity = 0.42;
+
+      if (this.skyDome) this.skyDome.visible = false;
+      if (this.stars) this.stars.visible = false;
+      if (this.rainPoints) this.rainPoints.visible = false;
+      return;
+    }
+    if (this.skyDome) this.skyDome.visible = true;
 
     // Sun angle: 0.25 = sunrise east, 0.5 = noon zenith, 0.75 = sunset west
     const angle = (this.time - 0.25) * Math.PI * 2;

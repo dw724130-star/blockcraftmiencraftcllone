@@ -223,6 +223,32 @@ const MOB_TYPES = {
   spider: {
     label: 'Night Spider', hostile: true, hp: 16, speed: 3.1, dmg: 3, color: 0x2a2630, headColor: 0x1d1a22,
     size: [1.15, 0.82, 1.25], spider: true, drop: ['gunpowder', 'leather'], xp: 5
+  },
+  // Authentic Nether Dimension Mobs + 3-Block-Tall Teleporting Enderman!
+  zombified_piglin: {
+    label: 'Zombified Piglin', hostile: false, neutral: true, packAggro: true, nether: true, fireproof: true, hp: 24, speed: 3.15, dmg: 6,
+    color: 0xe3969a, headColor: 0x5c8c42, size: [0.68, 1.92, 0.68], humanoid: true,
+    drop: ['raw_gold', 'raw_porkchop'], xp: 7
+  },
+  blaze: {
+    label: 'Blaze', hostile: true, nether: true, fireproof: true, floater: true, ranged: 'blaze', hp: 22, speed: 2.9, dmg: 5,
+    color: 0xf6b201, headColor: 0xfff4a3, size: [0.82, 1.75, 0.82],
+    drop: ['blaze_rod'], xp: 10
+  },
+  ghast: {
+    label: 'Ghast', hostile: true, nether: true, fireproof: true, floater: true, ranged: 'ghast', hp: 18, speed: 2.6, dmg: 8,
+    color: 0xf4f4f7, headColor: 0xf4f4f7, size: [2.4, 2.4, 2.4],
+    drop: ['gunpowder', 'quartz'], xp: 12
+  },
+  wither_skeleton: {
+    label: 'Wither Skeleton', hostile: true, nether: true, fireproof: true, hp: 28, speed: 3.1, dmg: 7,
+    color: 0x222228, headColor: 0x1d1d22, size: [0.72, 2.25, 0.72], humanoid: true,
+    drop: ['coal', 'bone'], xp: 9
+  },
+  enderman: {
+    label: 'Enderman', hostile: false, neutral: true, enderman: true, hp: 40, speed: 3.4, dmg: 6,
+    color: 0x121216, headColor: 0x121216, size: [0.64, 2.95, 0.64], humanoid: true,
+    drop: ['ender_pearl'], xp: 10
   }
 };
 
@@ -1100,6 +1126,198 @@ function createMobMesh(type, options = {}) {
       : headMat;
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.46, 0.46, 0.46), [headMat, headMat, headMat, headMat, skelFaceMat, headMat], 0, 0.23, 0);
     group.add(headGroup);
+  } else if (type === 'wither_skeleton') {
+    // Tall Charred Nether Fortress Wither Skeleton with Stone Sword & 8x8 Skull Face!
+    bodyMat = makeCoatMat(textures, 0x26262c, 0x141418, 0x3b3b45, 'fur', 131);
+    headMat = makeCoatMat(textures, 0x222228, 0x121216, 0x363640, 'fur', 132);
+    usesCoatMap = true;
+    const boneDarkMat = new THREE.MeshLambertMaterial({ color: 0x18181d });
+    const swordMat = new THREE.MeshLambertMaterial({ color: 0x6b7280 });
+    const hiltMat = new THREE.MeshLambertMaterial({ color: 0x4b331d });
+    for (const lx of [-0.15, 0.15]) {
+      const piv = new THREE.Group();
+      piv.position.set(lx, 0.88, 0);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.14, 0.86, 0.14), bodyMat, 0, -0.43, 0);
+      group.add(piv);
+      legs.push(piv);
+    }
+    addShadowMesh(group, new THREE.BoxGeometry(0.48, 0.14, 0.22), boneDarkMat, 0, 0.92, 0);
+    addShadowMesh(group, new THREE.BoxGeometry(0.14, 0.74, 0.14), boneDarkMat, 0, 1.28, -0.04);
+    for (const ry of [1.12, 1.28, 1.44]) addShadowMesh(group, new THREE.BoxGeometry(0.52, 0.09, 0.26), bodyMat, 0, ry, 0);
+    for (const sx of [-1, 1]) {
+      const armPiv = new THREE.Group();
+      armPiv.position.set(sx * 0.35, 1.58, 0);
+      armPiv.rotation.x = sx === 1 ? -0.55 : -0.2;
+      addShadowMesh(armPiv, new THREE.BoxGeometry(0.13, 0.78, 0.13), bodyMat, 0, -0.36, 0);
+      if (sx === 1) {
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.06, 0.06, 0.22), hiltMat, 0, -0.72, 0.12, false);
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.22, 0.06, 0.06), hiltMat, 0, -0.72, 0.22, false);
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.08, 0.04, 0.68), swordMat, 0, -0.72, 0.56, false);
+      }
+      group.add(armPiv);
+      arms.push(armPiv);
+    }
+    headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.66, 0);
+    const witherFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('wither_skeleton'), color: 0xffffff })
+      : headMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.52, 0.52, 0.52), [headMat, headMat, headMat, headMat, witherFaceMat, headMat], 0, 0.26, 0);
+    group.add(headGroup);
+  } else if (type === 'zombified_piglin') {
+    // Redesigned Authentic Nether Zombified Piglin: protruding pig snout + nostrils + white tusks,
+    // angled floppy piglin ears, exposed pale bone ribs & mossy rot, leather loincloth w/ gold buckle & Golden Sword!
+    const pigSkinMat = makeCoatMat(textures, 0xf0a6ab, 0xd17e88, 0xffccd0, 'spots', 133);
+    const rotMat = makeCoatMat(textures, 0x528a3a, 0x325922, 0x76b058, 'spots', 134);
+    const snoutMat = new THREE.MeshLambertMaterial({ color: 0xe08995 });
+    const nostrilMat = new THREE.MeshLambertMaterial({ color: 0x4f1c25 });
+    const boneMat = new THREE.MeshLambertMaterial({ color: 0xded9c5 });
+    const loinMat = new THREE.MeshLambertMaterial({ color: 0x593a24 });
+    const darkStrapMat = new THREE.MeshLambertMaterial({ color: 0x382315 });
+    const goldMat = new THREE.MeshLambertMaterial({ color: 0xfcd032 });
+    const goldDarkMat = new THREE.MeshLambertMaterial({ color: 0xc99612 });
+    bodyMat = pigSkinMat;
+    headMat = pigSkinMat;
+    usesCoatMap = true;
+    for (const lx of [-0.14, 0.14]) {
+      const piv = new THREE.Group();
+      piv.position.set(lx, 0.72, 0);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.24, 0.56, 0.24), lx < 0 ? pigSkinMat : rotMat, 0, -0.28, 0);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.25, 0.16, 0.26), darkStrapMat, 0, -0.64, 0, false);
+      group.add(piv);
+      legs.push(piv);
+    }
+    // Torso with exposed pale ribs on right side, moss rot patch, & belted loincloth!
+    addShadowMesh(group, new THREE.BoxGeometry(0.52, 0.68, 0.28), pigSkinMat, 0, 1.06, 0);
+    addShadowMesh(group, new THREE.BoxGeometry(0.24, 0.44, 0.295), rotMat, 0.14, 1.12, 0, false);
+    // Exposed skeletal rib bars across right chest
+    for (let r = 0; r < 3; r++) {
+      addShadowMesh(group, new THREE.BoxGeometry(0.18, 0.055, 0.04), boneMat, 0.13, 1.24 - r * 0.11, 0.145, false);
+    }
+    // Tattered leather loincloth & shiny gold belt buckle
+    addShadowMesh(group, new THREE.BoxGeometry(0.56, 0.24, 0.32), loinMat, 0, 0.80, 0, false);
+    addShadowMesh(group, new THREE.BoxGeometry(0.57, 0.07, 0.33), darkStrapMat, 0, 0.90, 0, false);
+    addShadowMesh(group, new THREE.BoxGeometry(0.14, 0.10, 0.04), goldMat, 0, 0.90, 0.165, false);
+
+    for (const sx of [-1, 1]) {
+      const armPiv = new THREE.Group();
+      armPiv.position.set(sx * 0.37, 1.32, 0);
+      armPiv.rotation.x = -Math.PI * 0.32;
+      addShadowMesh(armPiv, new THREE.BoxGeometry(0.22, 0.64, 0.22), sx === 1 ? rotMat : pigSkinMat, 0, -0.30, 0);
+      // Leather wrist bracer
+      addShadowMesh(armPiv, new THREE.BoxGeometry(0.24, 0.12, 0.24), darkStrapMat, 0, -0.50, 0, false);
+      if (sx === 1) {
+        // Gleaming Golden Sword with pommel & crossguard!
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.06, 0.06, 0.18), loinMat, 0, -0.58, 0.10, false);
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.20, 0.06, 0.06), goldDarkMat, 0, -0.58, 0.19, false);
+        addShadowMesh(armPiv, new THREE.BoxGeometry(0.08, 0.04, 0.58), goldMat, 0, -0.58, 0.50, false);
+      }
+      group.add(armPiv);
+      arms.push(armPiv);
+    }
+    headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.40, 0);
+    const zpFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('zombified_piglin'), color: 0xffffff })
+      : pigSkinMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.50, 0.48, 0.48), [pigSkinMat, rotMat, pigSkinMat, pigSkinMat, zpFaceMat, rotMat], 0, 0.24, 0);
+    // Protruding 3D Piglin Snout + 2 nostrils + twin upturned ivory tusks!
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.24, 0.17, 0.10), snoutMat, 0, 0.14, 0.26, false);
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.05, 0.07, 0.03), nostrilMat, -0.06, 0.14, 0.31, false);
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.05, 0.07, 0.03), nostrilMat, 0.06, 0.14, 0.31, false);
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.05, 0.10, 0.05), boneMat, -0.14, 0.11, 0.26, false);
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.05, 0.10, 0.05), boneMat, 0.14, 0.11, 0.26, false);
+    // Angled floppy Piglin ears!
+    const earL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.26, 0.20), pigSkinMat);
+    earL.position.set(-0.28, 0.23, 0.0);
+    earL.rotation.z = 0.28;
+    headGroup.add(earL);
+    const earR = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.26, 0.20), rotMat);
+    earR.position.set(0.28, 0.23, 0.0);
+    earR.rotation.z = -0.28;
+    headGroup.add(earR);
+    group.add(headGroup);
+  } else if (type === 'enderman') {
+    // Iconic 3-Block-Tall (2.95m!) Obsidian-Black Enderman with Long Slender Limbs & Glowing Magenta-Violet 8x8 Eyes!
+    const enderMat = makeCoatMat(textures, 0x121216, 0x0a0a0d, 0x201e29, 'spots', 139);
+    const enderJawMat = new THREE.MeshLambertMaterial({ color: 0x0c0b10 });
+    bodyMat = enderMat;
+    headMat = enderMat;
+    usesCoatMap = true;
+    // Ultra-long slender Enderman legs (1.48 blocks tall!)
+    for (const lx of [-0.13, 0.13]) {
+      const piv = new THREE.Group();
+      piv.position.set(lx, 1.48, 0);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.13, 1.48, 0.13), enderMat, 0, -0.74, 0);
+      group.add(piv);
+      legs.push(piv);
+    }
+    // Compact obsidian torso (y = 1.48 .. 2.22)
+    addShadowMesh(group, new THREE.BoxGeometry(0.46, 0.74, 0.24), enderMat, 0, 1.85, 0);
+    // Ultra-long slender Enderman arms (1.42 blocks long!)
+    for (const sx of [-1, 1]) {
+      const armPiv = new THREE.Group();
+      armPiv.position.set(sx * 0.30, 2.16, 0);
+      addShadowMesh(armPiv, new THREE.BoxGeometry(0.12, 1.42, 0.12), enderMat, 0, -0.71, 0);
+      group.add(armPiv);
+      arms.push(armPiv);
+    }
+    // High Enderman head (top reaches y = 2.95 — strictly 3 blocks tall, cannot enter 2-block gaps!)
+    headGroup = new THREE.Group();
+    headGroup.position.set(0, 2.24, 0);
+    const enderFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshBasicMaterial({ map: textures.makeHostileFaceTexture('enderman'), color: 0xffffff })
+      : enderMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.48, 0.48, 0.48), [enderMat, enderMat, enderMat, enderMat, enderFaceMat, enderMat], 0, 0.44, 0);
+    // Subtle dark jaw block underneath (visible when angry/screaming!)
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.44, 0.16, 0.44), enderJawMat, 0, 0.14, 0, false);
+    group.add(headGroup);
+  } else if (type === 'blaze') {
+    // Blazing Floating Nether Fortress Guardian with Orbiting Golden Rods & 8x8 Fiery Face!
+    const rodMat = new THREE.MeshBasicMaterial({ color: 0xffc629 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: 0xff6b1a });
+    const headBaseMat = makeCoatMat(textures, 0xf2a916, 0xc7640a, 0xffe46b, 'spots', 135);
+    bodyMat = rodMat;
+    headMat = headBaseMat;
+    usesCoatMap = true;
+    headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.32, 0);
+    const blazeFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshBasicMaterial({ map: textures.makeHostileFaceTexture('blaze'), color: 0xffffff })
+      : headBaseMat;
+    addShadowMesh(headGroup, new THREE.BoxGeometry(0.48, 0.48, 0.48), [headBaseMat, headBaseMat, headBaseMat, headBaseMat, blazeFaceMat, headBaseMat], 0, 0, 0, false);
+    group.add(headGroup);
+    // 8 fiery orbiting Blaze rods arranged in 2 tiers
+    for (let r = 0; r < 8; r++) {
+      const ang = (r / 8) * Math.PI * 2;
+      const tier = r < 4 ? 0 : 1;
+      const rad = tier === 0 ? 0.44 : 0.30;
+      const piv = new THREE.Group();
+      piv.position.set(Math.cos(ang) * rad, tier === 0 ? 0.95 : 0.50, Math.sin(ang) * rad);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.11, 0.46, 0.11), r % 2 === 0 ? rodMat : emberMat, 0, 0, 0, false);
+      group.add(piv);
+      legs.push(piv);
+    }
+  } else if (type === 'ghast') {
+    // Iconic Giant Floating White Nether Ghast with Sad 8x8 Pixel Face & Dangling Tentacles!
+    bodyMat = makeCoatMat(textures, 0xf2f2f6, 0xd4d6de, 0xffffff, 'wool', 136);
+    headMat = bodyMat;
+    usesCoatMap = true;
+    const tentMat = new THREE.MeshLambertMaterial({ color: 0xe6e8ee });
+    const ghastFaceMat = textures && textures.makeHostileFaceTexture
+      ? new THREE.MeshLambertMaterial({ map: textures.makeHostileFaceTexture('ghast'), color: 0xffffff })
+      : bodyMat;
+    headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.75, 0);
+    addShadowMesh(headGroup, new THREE.BoxGeometry(2.2, 2.2, 2.2), [bodyMat, bodyMat, bodyMat, bodyMat, ghastFaceMat, bodyMat], 0, 0, 0, false);
+    group.add(headGroup);
+    for (const [tx, tz, len] of [[-0.65, 0.55, 1.0], [0, 0.55, 1.25], [0.65, 0.55, 0.95], [-0.55, -0.45, 1.15], [0.55, -0.45, 1.05], [0, -0.55, 0.9]]) {
+      const piv = new THREE.Group();
+      piv.position.set(tx, 0.65, tz);
+      addShadowMesh(piv, new THREE.BoxGeometry(0.22, len, 0.22), tentMat, 0, -len * 0.5, 0, false);
+      group.add(piv);
+      legs.push(piv);
+    }
   } else if (def.humanoid) {
     // 40x Upgraded Detailed Textured Articulated Zombie!
     const skinMat = makeCoatMat(textures, 0x568c4d, 0x3b6635, 0x76b06b, 'spots', 105);
@@ -1384,6 +1602,8 @@ export class EntityManager {
     this._mobFireMat = null;
     this._mobFireFrame = -1;
     this._mobFireAnimClock = 0;
+    this.piglinPackAggro = false;
+    this._spawnerTickAccum = 0;
   }
 
   _initMobFireResources() {
@@ -1941,12 +2161,51 @@ export class EntityManager {
       id: itemId,
       count,
       durability: opts && opts.durability !== undefined ? opts.durability : undefined,
+      netId: opts && opts.netId ? opts.netId : null,
       mesh,
       pos: new THREE.Vector3(x, sy, z),
       vel: new THREE.Vector3(vx, vy, vz),
       age: 0,
       pickupDelay
     });
+  }
+
+  // Authentic Minecraft Death Loot Fountain: bursts every dropped item outward in 360°!
+  spawnDeathScatter(x, y, z, items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || !it.id || !(it.count > 0)) continue;
+      const ang = (typeof it.vx === 'number' && typeof it.vz === 'number') ? null : (Math.random() * Math.PI * 2);
+      const spd = ang !== null ? (2.8 + Math.random() * 3.4) : 0;
+      const vx = typeof it.vx === 'number' ? it.vx : Math.cos(ang) * spd;
+      const vz = typeof it.vz === 'number' ? it.vz : Math.sin(ang) * spd;
+      const vy = typeof it.vy === 'number' ? it.vy : (3.8 + Math.random() * 2.8);
+      this.spawnDrop(it.id, it.count, x, y + 0.85, z, {
+        exactY: true,
+        vx,
+        vy,
+        vz,
+        pickupDelay: 0.75,
+        durability: it.durability,
+        netId: it.netId || null
+      });
+    }
+  }
+
+  removeDropByNetId(netId, pickedCount = Infinity) {
+    if (!netId) return;
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
+      if (d.netId !== netId) continue;
+      if (pickedCount >= d.count) {
+        this.group.remove(d.mesh);
+        this.drops.splice(i, 1);
+      } else {
+        d.count -= pickedCount;
+      }
+      return;
+    }
   }
 
   getDropColor(id) {
@@ -2077,10 +2336,102 @@ export class EntityManager {
       vel: new THREE.Vector3(vx, vy, vz),
       dmg,
       shooter,
+      kind: 'arrow',
       stuck: false,
       age: 0
     });
     if (this.sound && this.sound.playBowShoot) this.sound.playBowShoot();
+  }
+
+  // Spawn a 3D Low-Poly Ghast Explosive Fireball OR Blaze Small Fireball!
+  spawnFireball(x, y, z, vx, vy, vz, dmg = 5, kind = 'blaze', shooter = null) {
+    if (!this._fireballAssets) {
+      this._fireballAssets = {
+        ghastOuterGeo: new THREE.BoxGeometry(0.62, 0.62, 0.62),
+        ghastInnerGeo: new THREE.BoxGeometry(0.36, 0.36, 0.36),
+        blazeOuterGeo: new THREE.BoxGeometry(0.28, 0.28, 0.28),
+        blazeInnerGeo: new THREE.BoxGeometry(0.16, 0.16, 0.16),
+        outerMat: new THREE.MeshBasicMaterial({ color: 0xff5a12 }),
+        midMat: new THREE.MeshBasicMaterial({ color: 0xffae19 }),
+        coreMat: new THREE.MeshBasicMaterial({ color: 0xfff6a8 })
+      };
+    }
+    const fa = this._fireballAssets;
+    const isGhast = kind === 'ghast';
+    const grp = new THREE.Group();
+    const outer = new THREE.Mesh(isGhast ? fa.ghastOuterGeo : fa.blazeOuterGeo, isGhast ? fa.outerMat : fa.midMat);
+    const inner = new THREE.Mesh(isGhast ? fa.ghastInnerGeo : fa.blazeInnerGeo, fa.coreMat);
+    inner.rotation.set(0.6, 0.6, 0.6);
+    grp.add(outer, inner);
+    grp.position.set(x, y, z);
+    this.group.add(grp);
+    this.projectiles.push({
+      mesh: grp,
+      pos: new THREE.Vector3(x, y, z),
+      vel: new THREE.Vector3(vx, vy, vz),
+      dmg,
+      shooter,
+      kind,
+      stuck: false,
+      age: 0,
+      emberCd: 0
+    });
+    if (this.sound && this.sound.playFlintSteel) this.sound.playFlintSteel();
+  }
+
+  // Allow the player to swat/deflect an incoming Ghast Fireball back by attacking toward it!
+  deflectFireball(origin, dir, maxDist = 5.2) {
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (p.kind !== 'ghast' || p.deflected) continue;
+      const dx = p.pos.x - origin.x;
+      const dy = p.pos.y - origin.y;
+      const dz = p.pos.z - origin.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d > maxDist || d < 0.05) continue;
+      const dot = (dx * dir.x + dy * dir.y + dz * dir.z) / d;
+      if (dot > 0.72) {
+        const spd = 20.0;
+        p.vel.set(dir.x * spd, dir.y * spd, dir.z * spd);
+        p.deflected = true;
+        p.shooter = null;
+        p.age = 0;
+        if (this.sound && this.sound.playHit) this.sound.playHit();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Teleport an Enderman to a validated 3-block-tall clear spot (never inside walls or 2-block-tall player shelters!)
+  teleportEnderman(m, anchorPos = null, minDist = 4, maxDist = 14) {
+    const base = anchorPos || m.pos;
+    for (let tries = 0; tries < 18; tries++) {
+      const ang = Math.random() * Math.PI * 2;
+      const r = minDist + Math.random() * (maxDist - minDist);
+      const tx = Math.floor(base.x + Math.cos(ang) * r) + 0.5;
+      const tz = Math.floor(base.z + Math.sin(ang) * r) + 0.5;
+      const yMin = this.world.dimension === 'nether' ? 33 : 6;
+      const yMax = this.world.dimension === 'nether' ? 110 : 120;
+      const yStart = Math.max(yMin, Math.min(yMax, Math.floor(base.y) + 5));
+      const yEnd = Math.max(yMin, Math.floor(base.y) - 6);
+      for (let y = yStart; y >= yEnd; y--) {
+        const below = this.world.getBlock(tx, y - 1, tz);
+        if (!isBlockSolid(below) || below === BLOCK.LAVA || below === BLOCK.WATER) continue;
+        // Strictly require 3 full blocks of headroom (y, y+1, y+2) so Endermen NEVER teleport into 2-block gaps!
+        if (this.world.getBlock(tx, y, tz) === BLOCK.AIR &&
+            this.world.getBlock(tx, y + 1, tz) === BLOCK.AIR &&
+            this.world.getBlock(tx, y + 2, tz) === BLOCK.AIR &&
+            !this.mobCollidesAt(tx, y, tz, m.halfW, m.height)) {
+          m.pos.set(tx, y, tz);
+          m.vel.set(0, 0, 0);
+          m.teleportCd = 2.6 + Math.random() * 2.4;
+          if (this.sound && this.sound.playPickup) this.sound.playPickup();
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   hitMob(mob, damage, knockDir, player) {
@@ -2147,7 +2498,32 @@ export class EntityManager {
       }
     }
 
-    if (!mob.def.hostile && !mob.def.guard) {
+    // Zombified Piglin Neutral Pack Aggro: hitting ONE enrages ALL Zombified Piglins in the vicinity until the player dies!
+    if (player && mob.type === 'zombified_piglin') {
+      this.piglinPackAggro = true;
+      mob.aggroPlayer = true;
+      const packR2 = 38 * 38;
+      for (let pi = 0; pi < this.mobs.length; pi++) {
+        const pm = this.mobs[pi];
+        if (!pm || pm.type !== 'zombified_piglin' || pm.hp <= 0) continue;
+        const dxP = pm.pos.x - mob.pos.x;
+        const dyP = pm.pos.y - mob.pos.y;
+        const dzP = pm.pos.z - mob.pos.z;
+        if (dxP * dxP + dyP * dyP + dzP * dzP <= packR2) {
+          pm.aggroPlayer = true;
+        }
+      }
+    }
+
+    // Provoking an Enderman makes it aggressively chase & teleport around the player!
+    if (player && mob.type === 'enderman') {
+      mob.aggroPlayer = true;
+      if (Math.random() < 0.55) {
+        this.teleportEnderman(mob, player.pos, 4, 10);
+      }
+    }
+
+    if (!mob.def.hostile && !mob.def.guard && !mob.def.neutral) {
       // Go haywire! Frantic high-speed zig-zagging + repeated jumps to escape!
       mob.fleeTimer = 5.5 + Math.random() * 2.5;
       mob.panicZigTimer = 0.22 + Math.random() * 0.28;
@@ -2430,7 +2806,7 @@ export class EntityManager {
     let waterMobCount = 0;
     for (let i = 0; i < this.mobs.length; i++) {
       const mm = this.mobs[i];
-      if (mm.def.hostile) hostileCount++;
+      if (mm.def.hostile || mm.def.neutral) hostileCount++;
       else {
         if (!mm.def.villager && !mm.def.golem) passiveCount++;
         if (mm.type === 'bird') birdCount++;
@@ -2443,7 +2819,7 @@ export class EntityManager {
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnTimer = (mods && mods.isEnabled('more_mobs')) ? 1.2 : 1.9;
-      if (passiveCount < passiveCap) {
+      if (this.world.dimension !== 'nether' && passiveCount < passiveCap) {
         if (!isNight && birdCount < 8 && Math.random() < 0.22) {
           const ang = Math.random() * Math.PI * 2;
           const dist = 16 + Math.random() * 24;
@@ -2484,9 +2860,58 @@ export class EntityManager {
     this.hostileSpawnTimer -= dt;
     if (this.hostileSpawnTimer <= 0) {
       const effRate = Math.max(0.2, diffCfg.spawnMul * Math.max(0.15, mobRate) * moreMobsMul);
-      this.hostileSpawnTimer = Math.max(0.24, (isNight ? 0.85 : 2.1) / effRate);
+      const isNetherDim = this.world.dimension === 'nether';
+      this.hostileSpawnTimer = Math.max(0.24, (isNight || isNetherDim ? 0.85 : 2.1) / effRate);
       if (hostileCap > 0 && hostileCount < hostileCap) {
-        const pool = ['zombie', 'skeleton', 'creeper', 'spider'];
+        if (isNetherDim) {
+          // Biome-aware Nether Mob Spawner (Warped Forest Endermen, Soul Sand Valley Ghasts, Crimson Piglins, Fortress Blazes!)
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 16 + Math.random() * 26;
+          const sx = Math.floor(player.pos.x + Math.cos(angle) * dist);
+          const sz = Math.floor(player.pos.z + Math.sin(angle) * dist);
+          const nBiome = this.world.getBiomeAt(sx, sz);
+          const nPool = nBiome === 'Warped Forest'
+            ? ['enderman', 'enderman', 'enderman', 'zombified_piglin']
+            : (nBiome === 'Soul Sand Valley'
+              ? ['ghast', 'ghast', 'skeleton', 'enderman']
+              : (nBiome === 'Crimson Forest'
+                ? ['zombified_piglin', 'zombified_piglin', 'zombified_piglin', 'wither_skeleton']
+                : ['zombified_piglin', 'zombified_piglin', 'blaze', 'wither_skeleton', 'ghast', 'enderman']));
+          const nType = nPool[Math.floor(Math.random() * nPool.length)];
+          // Find a valid open cavern floor near player's Y level in the Nether (y = 33..108)
+          let spawnY = -1;
+          const baseY = Math.max(33, Math.min(104, Math.floor(player.pos.y)));
+          for (let dy = 0; dy <= 18 && spawnY < 0; dy++) {
+            for (const dir of (dy === 0 ? [0] : [dy, -dy])) {
+              const cy = baseY + dir;
+              if (cy < 33 || cy > 110) continue;
+              const bBelow = this.world.getBlock(sx, cy - 1, sz);
+              const bAt = this.world.getBlock(sx, cy, sz);
+              const bAbove = this.world.getBlock(sx, cy + 1, sz);
+              if (bAt === BLOCK.AIR && bAbove === BLOCK.AIR) {
+                if (nType === 'ghast') {
+                  if (this.world.getBlock(sx, cy + 2, sz) === BLOCK.AIR && this.world.getBlock(sx, cy + 3, sz) === BLOCK.AIR) {
+                    spawnY = cy + 2;
+                    break;
+                  }
+                } else if (nType === 'enderman') {
+                  if (isBlockSolid(bBelow) && bBelow !== BLOCK.LAVA && bBelow !== BLOCK.BEDROCK &&
+                      this.world.getBlock(sx, cy + 2, sz) === BLOCK.AIR) {
+                    spawnY = cy;
+                    break;
+                  }
+                } else if (isBlockSolid(bBelow) && bBelow !== BLOCK.LAVA && bBelow !== BLOCK.BEDROCK) {
+                  spawnY = cy;
+                  break;
+                }
+              }
+            }
+          }
+          if (spawnY > 0) {
+            this.spawnMob(nType, sx + 0.5, spawnY, sz + 0.5, { biome: nBiome });
+          }
+        } else {
+        const pool = ['zombie', 'skeleton', 'creeper', 'spider', 'zombie', 'skeleton', 'creeper', 'enderman'];
         const maxTotalForHostile = passiveCount + hostileCap;
         if (isNight) {
           // Spawn lively hostile packs at night (2 attempts when population is low so nights fill quickly!)
@@ -2516,6 +2941,7 @@ export class EntityManager {
             const biome = this.world.getBiomeAt(Math.floor(player.pos.x), Math.floor(player.pos.z));
             hostileCount += this._trySpawnCaveHostile(player.pos, pool, biome);
           }
+        }
         }
       }
     }
@@ -2657,7 +3083,7 @@ export class EntityManager {
         continue;
       }
       // Fast squared-distance tick throttle BEFORE taking Math.sqrt (saves 300+ sqrt calls/frame in Mega Cities!)
-      if (!m.def.hostile && !m.hurtFlash && !m.aggroPlayer) {
+      if (!m.def.hostile && !m.def.neutral && !m.hurtFlash && !m.aggroPlayer) {
         const tickMask = distSq > 9216 ? 7 : (distSq > 2916 ? 3 : (distSq > 784 ? 1 : 0));
         if (tickMask > 0 && ((i + this._mobTickFrame) & tickMask) !== 0) {
           m._skipDt = (m._skipDt || 0) + frameDt;
@@ -2848,29 +3274,73 @@ export class EntityManager {
       let creeperShakeX = 0, creeperShakeZ = 0;
       if (m.attackSwing > 0) m.attackSwing = Math.max(0, m.attackSwing - dt * 4.5);
 
+      // Reset Zombified Piglin pack aggro & Enderman aggro cleanly when the player dies!
+      if (player.dead && this.piglinPackAggro) {
+        this.piglinPackAggro = false;
+      }
+
       let hostileTarget = null;
       let hostileTargetIsPlayer = false;
-      let hostileTargetDist = 20;
-      if (m.def.hostile) {
+      const isRangedNether = m.type === 'ghast' || m.type === 'blaze';
+      let hostileTargetDist = m.type === 'ghast' ? 42 : (m.type === 'blaze' ? 28 : 20);
+
+      // Zombified Piglin Neutral Pack AI: NEVER attacks unless the player hit a Zombified Piglin (then ALL nearby aggro until death!)
+      if (m.type === 'zombified_piglin') {
+        if (player.dead || player.mode !== 'survival') {
+          m.aggroPlayer = false;
+        } else if (this.piglinPackAggro && distToPlayer < 34) {
+          m.aggroPlayer = true;
+        }
+        if (m.aggroPlayer && !player.dead && player.mode === 'survival' && distToPlayer < 38) {
+          hostileTarget = player;
+          hostileTargetIsPlayer = true;
+          hostileTargetDist = distToPlayer;
+        }
+      } else if (m.type === 'enderman') {
+        // Enderman Neutral + Eye-Contact + Teleport AI!
+        if (player.dead || player.mode !== 'survival') {
+          m.aggroPlayer = false;
+        } else if (!m.aggroPlayer && distToPlayer < 18 && distToPlayer > 2.2) {
+          // Looking directly into an Enderman's eyes provokes it!
+          const pDir = player.getLookDirection ? player.getLookDirection(new THREE.Vector3()) : null;
+          if (pDir) {
+            const ex = m.pos.x - player.pos.x;
+            const ey = (m.pos.y + 2.55) - (player.pos.y + 1.62);
+            const ez = m.pos.z - player.pos.z;
+            const eLen = Math.hypot(ex, ey, ez) || 1;
+            if ((ex * pDir.x + ey * pDir.y + ez * pDir.z) / eLen > 0.985 &&
+                this.hasLineOfSight(player.pos.x, player.pos.y + 1.62, player.pos.z, m.pos.x, m.pos.y + 2.55, m.pos.z)) {
+              m.aggroPlayer = true;
+            }
+          }
+        }
+        if (m.aggroPlayer && !player.dead && player.mode === 'survival' && distToPlayer < 32) {
+          hostileTarget = player;
+          hostileTargetIsPlayer = true;
+          hostileTargetDist = distToPlayer;
+        }
+      } else if (m.def.hostile) {
         if (player.mode === 'survival' && !player.dead && distToPlayer < hostileTargetDist) {
           hostileTarget = player;
           hostileTargetIsPlayer = true;
           hostileTargetDist = distToPlayer;
         }
         // Scan pre-filtered NPC list (O(hostiles * nearby_npcs) with fast squared-distance reject!)
-        let maxD2 = Math.min(18, hostileTargetDist);
-        maxD2 *= maxD2;
-        for (let vi = 0; vi < npcList.length; vi++) {
-          const v = npcList[vi];
-          const dx = m.pos.x - v.pos.x;
-          const dz = m.pos.z - v.pos.z;
-          const dy = m.pos.y - v.pos.y;
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < maxD2) {
-            maxD2 = d2;
-            hostileTarget = v;
-            hostileTargetIsPlayer = false;
-            hostileTargetDist = Math.sqrt(d2);
+        if (!isRangedNether) {
+          let maxD2 = Math.min(18, hostileTargetDist);
+          maxD2 *= maxD2;
+          for (let vi = 0; vi < npcList.length; vi++) {
+            const v = npcList[vi];
+            const dx = m.pos.x - v.pos.x;
+            const dz = m.pos.z - v.pos.z;
+            const dy = m.pos.y - v.pos.y;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < maxD2) {
+              maxD2 = d2;
+              hostileTarget = v;
+              hostileTargetIsPlayer = false;
+              hostileTargetDist = Math.sqrt(d2);
+            }
           }
         }
       }
@@ -2960,12 +3430,97 @@ export class EntityManager {
             moveZ = Math.cos(m.yaw) * m.def.speed * 0.65;
           }
         }
-      } else if (m.def.hostile && hostileTarget) {
+      } else if ((m.def.hostile || m.aggroPlayer) && hostileTarget) {
         const dx = hostileTarget.pos.x - m.pos.x;
         const dz = hostileTarget.pos.z - m.pos.z;
         m.yaw = Math.atan2(dx, dz);
 
-        if (m.def.creeper && (hostileTargetDist < 3.4 || (m.fuseTimer > 0 && hostileTargetDist < 5.6))) {
+        if (m.type === 'ghast') {
+          // Ghast Ranged Standoff AI: hovers high, BACKS FARTHER AWAY when player approaches (< 16 blocks), shoots explosive Fireballs!
+          m.strafeTimer = (m.strafeTimer || 0) - dt;
+          if (m.strafeTimer <= 0) {
+            m.strafeTimer = 2.2 + Math.random() * 2.2;
+            m.strafeDir = Math.random() < 0.5 ? 1 : -1;
+          }
+          const strafeYaw = m.yaw + (Math.PI * 0.5) * m.strafeDir;
+          if (hostileTargetDist < 16.5) {
+            // Retreat farther back while strafing!
+            moveX = -Math.sin(m.yaw) * m.def.speed * 1.15 + Math.sin(strafeYaw) * m.def.speed * 0.45;
+            moveZ = -Math.cos(m.yaw) * m.def.speed * 1.15 + Math.cos(strafeYaw) * m.def.speed * 0.45;
+          } else if (hostileTargetDist > 29) {
+            moveX = Math.sin(m.yaw) * m.def.speed * 0.85;
+            moveZ = Math.cos(m.yaw) * m.def.speed * 0.85;
+          } else {
+            moveX = Math.sin(strafeYaw) * m.def.speed * 0.72;
+            moveZ = Math.cos(strafeYaw) * m.def.speed * 0.72;
+          }
+          if (m.attackCd <= 0 && hostileTargetDist < 38) {
+            const sy = m.pos.y + 1.35;
+            const tAimY = hostileTarget.pos.y + 1.0;
+            if (this.hasLineOfSight(m.pos.x, sy, m.pos.z, hostileTarget.pos.x, tAimY, hostileTarget.pos.z)) {
+              m.attackCd = 3.2 + Math.random() * 1.2;
+              const sx = m.pos.x + Math.sin(m.yaw) * 1.35;
+              const sz = m.pos.z + Math.cos(m.yaw) * 1.35;
+              const tx = hostileTarget.pos.x - sx;
+              const ty = tAimY - sy;
+              const tz = hostileTarget.pos.z - sz;
+              const d3 = Math.max(0.5, Math.hypot(tx, ty, tz));
+              const spd = 15.5;
+              const scaledDmg = Math.max(4, Math.round((m.def.dmg || 8) * diffCfg.dmgMul));
+              this.spawnFireball(sx, sy, sz, (tx / d3) * spd, (ty / d3) * spd, (tz / d3) * spd, scaledDmg, 'ghast', m);
+            }
+          }
+        } else if (m.type === 'blaze') {
+          // Blaze Ranged Standoff AI: hovers back at 10..18 blocks & fires 3-shot bursts of flaming fireballs!
+          m.strafeTimer = (m.strafeTimer || 0) - dt;
+          if (m.strafeTimer <= 0) {
+            m.strafeTimer = 1.6 + Math.random() * 1.8;
+            m.strafeDir = Math.random() < 0.5 ? 1 : -1;
+          }
+          const strafeYaw = m.yaw + (Math.PI * 0.5) * m.strafeDir;
+          if (hostileTargetDist < 9.5) {
+            // Back up to keep ranged distance!
+            moveX = -Math.sin(m.yaw) * m.def.speed * 1.05 + Math.sin(strafeYaw) * m.def.speed * 0.48;
+            moveZ = -Math.cos(m.yaw) * m.def.speed * 1.05 + Math.cos(strafeYaw) * m.def.speed * 0.48;
+          } else if (hostileTargetDist > 18.5) {
+            moveX = Math.sin(m.yaw) * m.def.speed * 0.92;
+            moveZ = Math.cos(m.yaw) * m.def.speed * 0.92;
+          } else {
+            moveX = Math.sin(strafeYaw) * m.def.speed * 0.65;
+            moveZ = Math.cos(strafeYaw) * m.def.speed * 0.65;
+          }
+          // 3-shot Blaze fireball volley!
+          if (m.blazeBurstLeft > 0) {
+            m.blazeBurstCd = (m.blazeBurstCd || 0) - dt;
+            if (m.blazeBurstCd <= 0) {
+              m.blazeBurstLeft--;
+              m.blazeBurstCd = 0.28;
+              const sx = m.pos.x + Math.sin(m.yaw) * 0.55;
+              const sy = m.pos.y + 1.25;
+              const sz = m.pos.z + Math.cos(m.yaw) * 0.55;
+              const tAimY = hostileTarget.pos.y + 1.0;
+              const tx = hostileTarget.pos.x - sx;
+              const ty = tAimY - sy;
+              const tz = hostileTarget.pos.z - sz;
+              const d3 = Math.max(0.5, Math.hypot(tx, ty, tz));
+              const spd = 19.0;
+              const spread = 0.09;
+              const vx = (tx / d3 + (Math.random() - 0.5) * spread) * spd;
+              const vy = (ty / d3 + (Math.random() - 0.5) * spread * 0.6) * spd;
+              const vz = (tz / d3 + (Math.random() - 0.5) * spread) * spd;
+              const scaledDmg = Math.max(3, Math.round((m.def.dmg || 5) * diffCfg.dmgMul));
+              this.spawnFireball(sx, sy, sz, vx, vy, vz, scaledDmg, 'blaze', m);
+            }
+          } else if (m.attackCd <= 0 && hostileTargetDist < 26) {
+            const sy = m.pos.y + 1.25;
+            const tAimY = hostileTarget.pos.y + 1.0;
+            if (this.hasLineOfSight(m.pos.x, sy, m.pos.z, hostileTarget.pos.x, tAimY, hostileTarget.pos.z)) {
+              m.blazeBurstLeft = 3;
+              m.blazeBurstCd = 0;
+              m.attackCd = 3.1 + Math.random() * 1.1;
+            }
+          }
+        } else if (m.def.creeper && (hostileTargetDist < 3.4 || (m.fuseTimer > 0 && hostileTargetDist < 5.6))) {
           // Dramatic Minecraft Creeper Prime & Swell Animation!
           const FUSE_MAX = 1.5;
           if (m.fuseTimer === 0 && this.sound && this.sound.playFuse) this.sound.playFuse();
@@ -3061,8 +3616,16 @@ export class EntityManager {
             if (m.fuseTimer <= 0) m.mesh.scale.setScalar(1.0);
           }
           if (hostileTargetDist > 1.45) {
-            moveX = Math.sin(m.yaw) * m.def.speed;
-            moveZ = Math.cos(m.yaw) * m.def.speed;
+            const chaseMul = m.type === 'enderman' ? 1.42 : (m.type === 'zombified_piglin' ? 1.28 : 1.0);
+            moveX = Math.sin(m.yaw) * m.def.speed * chaseMul;
+            moveZ = Math.cos(m.yaw) * m.def.speed * chaseMul;
+            // Enderman combat teleportation (teleports to flank the player, strictly requiring 3-block-tall clearance!)
+            if (m.type === 'enderman') {
+              m.teleportCd = (m.teleportCd || 0) - dt;
+              if (m.teleportCd <= 0 && hostileTargetDist > 5.5 && Math.random() < dt * 0.65) {
+                this.teleportEnderman(m, hostileTarget.pos, 3.5, 8.5);
+              }
+            }
           } else if (m.attackCd <= 0 && !m.def.creeper) {
             m.attackCd = 1.1;
             const scaledDmg = Math.max(1, Math.round((m.def.dmg || 3) * diffCfg.dmgMul));
@@ -3355,7 +3918,7 @@ export class EntityManager {
         m._fireDotTick = 0;
       }
 
-      if (inLava || inFire) {
+      if ((inLava || inFire) && !m.def.fireproof) {
         // Catch on fire + actively steer & frantically jump away from lava/fire!
         m.burnTimer = Math.max(m.burnTimer || 0, inLava ? 8.0 : 5.5);
         m._lavaEscapeTimer = (m._lavaEscapeTimer || 0) - dt;
@@ -3415,7 +3978,16 @@ export class EntityManager {
       // Check true grounded state BEFORE applying gravity (previously gravity dropped vel.y to -0.37 first, breaking ALL jumping!)
       const wasOnGround = !inWater && !inLava && this.hasSolidBelow(m.pos.x, m.pos.y - 0.08, m.pos.z, m.halfW);
 
-      if (m.def.floatsOnWater && inWater) {
+      // Enderman hates water: teleports immediately if touching water!
+      if (m.type === 'enderman' && inWater) {
+        this.teleportEnderman(m, m.pos, 5, 16);
+      }
+
+      if (m.def.floater) {
+        // Blazes & Ghasts hover smoothly in mid-air above lava & cavern floors (Ghasts cruise high!)
+        const targetHoverY = Math.max(35, player.pos.y + (m.type === 'ghast' ? 7.5 : 2.6) + Math.sin(nowSec * 1.8 + m.walkPhase) * 1.4);
+        m.vel.y = Math.max(-3.5, Math.min(3.5, (targetHoverY - m.pos.y) * 1.8));
+      } else if (m.def.floatsOnWater && inWater) {
         const surfaceY = Math.floor(m.pos.y + 0.15) + 0.72;
         m.vel.y = (surfaceY - m.pos.y) * 5.0;
       } else {
@@ -3665,59 +4237,154 @@ export class EntityManager {
       }
     }
 
-    // 2b. Update Flying Skeleton Arrows (Ballistic Gravity Arc, Player Hit Damage & Block Sticking!)
+    // 2a-bis. Active Fortress Blaze Spawners (emit rising embers & spawn Blazes when player is within 24 blocks!)
+    if (this.world.blazeSpawners && this.world.blazeSpawners.size > 0 && difficulty !== 'peaceful' && mobRate > 0) {
+      this._spawnerTickAccum = (this._spawnerTickAccum || 0) + frameDt;
+      if (this._spawnerTickAccum >= 0.25) {
+        const sdt = this._spawnerTickAccum;
+        this._spawnerTickAccum = 0;
+        for (const sp of this.world.blazeSpawners.values()) {
+          const sdx = sp.x + 0.5 - player.pos.x;
+          const sdy = sp.y + 0.5 - player.pos.y;
+          const sdz = sp.z + 0.5 - player.pos.z;
+          if (sdx * sdx + sdy * sdy + sdz * sdz > 24 * 24) continue;
+          // Fiery spawner sparks around the iron cage!
+          if (effects && effects.spawnFireEmber && Math.random() < 0.65) {
+            effects.spawnFireEmber(sp.x + (Math.random() - 0.5) * 0.8, sp.y + 0.3, sp.z + (Math.random() - 0.5) * 0.8);
+          }
+          sp.timer = (sp.timer ?? 3.0) - sdt;
+          if (sp.timer <= 0) {
+            sp.timer = Math.max(3.5, (7.0 + Math.random() * 3.5) / Math.max(0.5, mobRate));
+            let nearBlazes = 0;
+            for (let bi = 0; bi < this.mobs.length; bi++) {
+              const bm = this.mobs[bi];
+              if (bm && bm.type === 'blaze') {
+                const bx = bm.pos.x - sp.x, bz = bm.pos.z - sp.z;
+                if (bx * bx + bz * bz < 18 * 18) nearBlazes++;
+              }
+            }
+            if (nearBlazes < 4) {
+              const spawnCount = difficulty === 'hard' ? 2 : 1;
+              for (let sc = 0; sc < spawnCount && nearBlazes < 4; sc++) {
+                const ang = Math.random() * Math.PI * 2;
+                const rad = 2.0 + Math.random() * 2.2;
+                const bx = Math.floor(sp.x + Math.cos(ang) * rad) + 0.5;
+                const by = sp.y + 1;
+                const bz = Math.floor(sp.z + Math.sin(ang) * rad) + 0.5;
+                if (this.world.getBlock(bx, by, bz) === BLOCK.AIR && this.world.getBlock(bx, by + 1, bz) === BLOCK.AIR) {
+                  this.spawnMob('blaze', bx, by, bz, { biome: 'Nether Wastes' });
+                  nearBlazes++;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2b. Update Flying Skeleton Arrows, Ghast Explosive Fireballs & Blaze Fireballs!
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const a = this.projectiles[i];
       a.age += dt;
-      if (a.age > (a.stuck ? 6.0 : 8.0)) {
+      const isFireball = a.kind === 'ghast' || a.kind === 'blaze';
+      if (a.age > (a.stuck ? 6.0 : (isFireball ? 6.5 : 8.0))) {
         this.group.remove(a.mesh);
         this.projectiles.splice(i, 1);
         continue;
       }
       if (a.stuck) continue;
 
-      a.vel.y -= 14.0 * dt;
+      if (!isFireball) {
+        a.vel.y -= 14.0 * dt;
+      } else {
+        a.mesh.rotation.x += dt * 7.5;
+        a.mesh.rotation.y += dt * 9.0;
+        a.emberCd = (a.emberCd || 0) - dt;
+        if (a.emberCd <= 0 && effects && effects.spawnFireEmber) {
+          a.emberCd = a.kind === 'ghast' ? 0.04 : 0.07;
+          effects.spawnFireEmber(a.pos.x, a.pos.y, a.pos.z);
+        }
+      }
       const nx = a.pos.x + a.vel.x * dt;
       const ny = a.pos.y + a.vel.y * dt;
       const nz = a.pos.z + a.vel.z * dt;
 
       // Check collision with Player AABB!
-      if (player && player.mode === 'survival' && !player.dead) {
+      if (!a.deflected && player && player.mode === 'survival' && !player.dead) {
+        const hitPad = a.kind === 'ghast' ? 0.85 : (a.kind === 'blaze' ? 0.58 : 0.45);
         const pdx = Math.abs(nx - player.pos.x);
         const pdz = Math.abs(nz - player.pos.z);
-        if (pdx < 0.45 && pdz < 0.45 && ny >= player.pos.y && ny <= player.pos.y + 1.8) {
+        if (pdx < hitPad && pdz < hitPad && ny >= player.pos.y - 0.1 && ny <= player.pos.y + 1.85) {
           const hLen = Math.max(0.01, Math.hypot(a.vel.x, a.vel.z));
-          player.vel.x += (a.vel.x / hLen) * 4.5;
-          player.vel.z += (a.vel.z / hLen) * 4.5;
-          player.vel.y = Math.max(player.vel.y, 2.6);
-          player.takeDamage(a.dmg, 'Shot by Skeleton');
-          if (this.sound && this.sound.playArrowHit) this.sound.playArrowHit();
+          player.vel.x += (a.vel.x / hLen) * (a.kind === 'ghast' ? 8.5 : 4.5);
+          player.vel.z += (a.vel.z / hLen) * (a.kind === 'ghast' ? 8.5 : 4.5);
+          player.vel.y = Math.max(player.vel.y, a.kind === 'ghast' ? 4.8 : 2.6);
+          if (isFireball) {
+            player.burnTimer = Math.max(player.burnTimer || 0, a.kind === 'ghast' ? 6.0 : 5.0);
+            player.takeDamage(a.dmg, a.kind === 'ghast' ? 'Fireballed by Ghast' : 'Scorched by Blaze');
+            if (a.kind === 'ghast' && onExplosion) onExplosion(nx, ny, nz, 2.4);
+          } else {
+            player.takeDamage(a.dmg, 'Shot by Skeleton');
+            if (this.sound && this.sound.playArrowHit) this.sound.playArrowHit();
+          }
           this.group.remove(a.mesh);
           this.projectiles.splice(i, 1);
           continue;
         }
       }
 
+      // Deflected Ghast Fireballs can blow up Ghasts & hostile mobs!
+      if (a.deflected) {
+        let hitHostile = false;
+        for (let mi = this.mobs.length - 1; mi >= 0; mi--) {
+          const tm = this.mobs[mi];
+          if (!tm || tm.hp <= 0) continue;
+          if (Math.abs(nx - tm.pos.x) < tm.halfW + 0.8 && Math.abs(nz - tm.pos.z) < tm.halfW + 0.8 && ny >= tm.pos.y - 0.3 && ny <= tm.pos.y + tm.height + 0.5) {
+            this.hitMob(tm, 25, { x: a.vel.x, y: 0.4, z: a.vel.z }, player);
+            if (onExplosion) onExplosion(nx, ny, nz, 2.4);
+            this.group.remove(a.mesh);
+            this.projectiles.splice(i, 1);
+            hitHostile = true;
+            break;
+          }
+        }
+        if (hitHostile) continue;
+      }
+
       // Check collision with Villagers, Villager Soldiers & Iron Golems (Skeleton raids!)
       let hitNpc = false;
-      for (let mi = this.mobs.length - 1; mi >= 0; mi--) {
-        const tm = this.mobs[mi];
-        if (tm === a.owner || tm.def.hostile) continue;
-        if (!tm.def.villager && !tm.def.guard) continue;
-        if (Math.abs(nx - tm.pos.x) < tm.halfW + 0.25 && Math.abs(nz - tm.pos.z) < tm.halfW + 0.25 && ny >= tm.pos.y && ny <= tm.pos.y + tm.height) {
-          const hLen = Math.max(0.01, Math.hypot(a.vel.x, a.vel.z));
-          this.hitMob(tm, a.dmg, { x: a.vel.x / hLen, y: 0.35, z: a.vel.z / hLen }, null);
-          if (this.sound && this.sound.playArrowHit) this.sound.playArrowHit();
-          this.group.remove(a.mesh);
-          this.projectiles.splice(i, 1);
-          hitNpc = true;
-          break;
+      if (!isFireball) {
+        for (let mi = this.mobs.length - 1; mi >= 0; mi--) {
+          const tm = this.mobs[mi];
+          if (tm === a.owner || tm.def.hostile) continue;
+          if (!tm.def.villager && !tm.def.guard) continue;
+          if (Math.abs(nx - tm.pos.x) < tm.halfW + 0.25 && Math.abs(nz - tm.pos.z) < tm.halfW + 0.25 && ny >= tm.pos.y && ny <= tm.pos.y + tm.height) {
+            const hLen = Math.max(0.01, Math.hypot(a.vel.x, a.vel.z));
+            this.hitMob(tm, a.dmg, { x: a.vel.x / hLen, y: 0.35, z: a.vel.z / hLen }, null);
+            if (this.sound && this.sound.playArrowHit) this.sound.playArrowHit();
+            this.group.remove(a.mesh);
+            this.projectiles.splice(i, 1);
+            hitNpc = true;
+            break;
+          }
         }
       }
       if (hitNpc) continue;
 
-      // Check collision with solid terrain blocks (arrow sticks cleanly into walls/ground!)
+      // Check collision with solid terrain blocks (Fireballs explode/ignite; Arrows stick!)
       if (isBlockSolid(this.world.getBlock(nx, ny, nz))) {
+        if (isFireball) {
+          const bx = Math.floor(a.pos.x), by = Math.floor(a.pos.y), bz = Math.floor(a.pos.z);
+          if (a.kind === 'ghast' && onExplosion) {
+            onExplosion(nx, ny, nz, 2.3);
+          }
+          if (this.world.getBlock(bx, by, bz) === BLOCK.AIR) {
+            this.world.setBlock(bx, by, bz, BLOCK.FIRE, true);
+          }
+          this.group.remove(a.mesh);
+          this.projectiles.splice(i, 1);
+          continue;
+        }
         a.stuck = true;
         a.age = 0;
         if (this.sound && this.sound.playArrowHit) this.sound.playArrowHit();
@@ -3726,14 +4393,14 @@ export class EntityManager {
 
       a.pos.set(nx, ny, nz);
       a.mesh.position.copy(a.pos);
-      a.mesh.lookAt(nx + a.vel.x, ny + a.vel.y, nz + a.vel.z);
+      if (!isFireball) a.mesh.lookAt(nx + a.vel.x, ny + a.vel.y, nz + a.vel.z);
     }
 
     // 3. Update Pixel-Art 3D Dropped Items & Blocks
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i];
       d.age += dt;
-      if (d.age > 180) {
+      if (d.age > 300) {
         this.group.remove(d.mesh);
         this.drops.splice(i, 1);
         continue;
@@ -3780,7 +4447,7 @@ export class EntityManager {
 
       _scratchV1.set(player.pos.x - d.pos.x, player.pos.y + 0.9 - d.pos.y, player.pos.z - d.pos.z);
       const dist = _scratchV1.length();
-      const readyToPickup = d.age > (d.pickupDelay || 0.25);
+      const readyToPickup = !player.dead && d.age > (d.pickupDelay || 0.25);
       const canFit = readyToPickup && dist < 2.6 && player.inventory.canAccept(d.id, 1);
       if (canFit && dist > 0.001) {
         d.pos.addScaledVector(_scratchV1, (dt * 7.5) / dist);
@@ -3790,6 +4457,7 @@ export class EntityManager {
         const res = player.inventory.addItemPartial(d.id, d.count, d.durability);
         if (res.added > 0) {
           this.sound.playPop();
+          if (d.netId && this.onNetPickup) this.onNetPickup(d.netId, res.added);
           if (this.onPickup) this.onPickup(d.id, res.added);
         }
         if (res.remaining <= 0) {
