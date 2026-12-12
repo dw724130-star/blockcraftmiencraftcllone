@@ -2835,7 +2835,9 @@ class BlockCraftGame {
         }
       }
 
-      this.world.cullTerrain(this.camera, this.renderer.shadowMap.enabled && this.renderer.shadowMap.needsUpdate);
+      const shadowPass = this.renderer.shadowMap.enabled && this.renderer.shadowMap.needsUpdate;
+      const frustum = this.world.cullTerrain(this.camera, shadowPass);
+      this.entities.prepareRender(this.player, frustum, shadowPass);
       if (this.postfx && this.postfx.enabled) {
         this.postfx.render(this.scene, this.camera, this.sky, now * 0.001, this.player.headInWater, this.world, this.player.headInLava);
       } else {

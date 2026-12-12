@@ -169,7 +169,10 @@ function dispatch(msg) {
     if (msg.type === 'gen') runGen(msg);
     else if (msg.type === 'mesh') runMesh(msg);
     else if (msg.type === 'lod') runLod(msg);
-    else if (msg.type === 'sums') {
+    else if (msg.type === 'regions') {
+      for (const [key, bundle] of msg.roads) world._roadRegionCache.set(key, bundle);
+      for (const [key, bundle] of msg.tunnels) world._mineshaftRegionCache.set(key, bundle);
+    } else if (msg.type === 'sums') {
       for (const s of msg.sums) kernel.putSummary(s.cx, s.cz, s.topY, s.topId);
       self.postMessage({ type: 'ack', id: msg.id });
     } else if (msg.type === 'transparentLeaves') {

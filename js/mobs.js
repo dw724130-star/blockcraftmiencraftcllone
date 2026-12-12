@@ -289,20 +289,75 @@ function addShadowMesh(parent, geo, mat, x, y, z, cast = true) {
   return m;
 }
 
-// Helper for crisp Minecraft-style two-tone eyes (white sclera + dark pupil)
-function addDetailedEyes(parent, eyeMat, xOff, yPos, zPos, w = 0.08, h = 0.06, sideFacing = false) {
-  const whiteMat = new THREE.MeshBasicMaterial({ color: 0xf7f9fc });
-  if (sideFacing) {
-    for (const s of [-1, 1]) {
-      addShadowMesh(parent, new THREE.BoxGeometry(0.03, h, w), whiteMat, s * xOff, yPos, zPos, false);
-      addShadowMesh(parent, new THREE.BoxGeometry(0.035, h * 0.9, w * 0.55), eyeMat, s * (xOff + 0.004), yPos, zPos + w * 0.18, false);
+// Both eyes share a single cutout mesh. The two faces mirror the iris toward
+// the muzzle. Cache geometry and pixels, but keep hit-flash colors per animal.
+const eyeSprites = new Map();
+const roundEye = [
+  '..####..',
+  '.#wwiii#',
+  '#wwi*pp#',
+  '#wwippp#',
+  '.#wiipp#',
+  '..#####.'
+];
+const narrowEye = [
+  '........',
+  '.#######',
+  '#wi*iip#',
+  '#wiippp#',
+  '.######.',
+  '........'
+];
+const barEye = [
+  '..####..',
+  '.#*iii#.',
+  '#iipppp#',
+  '#iipppp#',
+  '.#iiii#.',
+  '..####..'
+];
+
+function addPixelEyes(parent, type, xOff, y, z, w, h, sideFacing) {
+  let sprite = eyeSprites.get(type);
+  if (!sprite) {
+    const amber = type === 'wolf' || type === 'fox';
+    const bar = type === 'goat' || type === 'frog';
+    const rows = bar ? barEye : (amber ? narrowEye : roundEye);
+    const iris = amber || bar ? 0xf3ae43 : type === 'fish' || type === 'polar_bear' ? 0x6cadd4 :
+      type === 'turtle' ? 0x57b99b : 0x885537;
+    const colors = { '#': 0x251e26, w: 0xe4e1d8, i: iris, p: 0x100f18, '*': 0xffffff };
+    const pixels = new Uint8Array(8 * 6 * 4);
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < 8; c++) {
+        const rgb = colors[rows[r][c]];
+        if (rgb === undefined) continue;
+        pixels.set([rgb >> 16, rgb >> 8, rgb, 255], ((5 - r) * 8 + c) * 4);
+      }
     }
-  } else {
-    for (const s of [-1, 1]) {
-      addShadowMesh(parent, new THREE.BoxGeometry(w, h, 0.03), whiteMat, s * xOff, yPos, zPos, false);
-      addShadowMesh(parent, new THREE.BoxGeometry(w * 0.55, h * 0.95, 0.035), eyeMat, s * (xOff - w * 0.12), yPos, zPos + 0.004, false);
+    const map = new THREE.DataTexture(pixels, 8, 6);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.minFilter = map.magFilter = THREE.NearestFilter;
+    map.needsUpdate = true;
+    const geometry = new THREE.BufferGeometry();
+    const positions = [], uvs = [];
+    for (const sign of [-1, 1]) {
+      for (const [u, v] of [[0,0], [1,0], [1,1], [0,1]]) {
+        const dx = (u - 0.5) * w;
+        const px = sideFacing ? sign * (xOff + 0.002) : sign * xOff + dx;
+        const pz = sideFacing ? z - sign * dx : z + 0.002;
+        positions.push(px, y + (v - 0.5) * h, pz);
+        uvs.push(sign < 0 ? u : 1 - u, v);
+      }
     }
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex([0,1,2, 0,2,3, 4,5,6, 4,6,7]);
+    sprite = { map, geometry };
+    eyeSprites.set(type, sprite);
   }
+  const material = new THREE.MeshBasicMaterial({ map: sprite.map, alphaTest: 0.5 });
+  const eyes = addShadowMesh(parent, sprite.geometry, material, 0, 0, 0, false);
+  eyes.name = 'pixel-eyes';
 }
 
 function makeCoatMat(textures, base, dark, light, pattern, seed) {
@@ -341,9 +396,6 @@ function createMobMesh(type, options = {}) {
   let bodyMat = new THREE.MeshLambertMaterial({ color: bodyColor });
   let headMat = new THREE.MeshLambertMaterial({ color: headColor });
   let usesCoatMap = false;
-  const eyeMat = new THREE.MeshBasicMaterial({
-    color: def.villager ? 0x2e8b57 : (def.golem ? 0xc92a2a : (type === 'wolf' ? 0xf59e0b : 0x151518))
-  });
 
   const legs = [];
   const arms = [];
@@ -393,7 +445,7 @@ function createMobMesh(type, options = {}) {
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.10, 0.18, 0.07), headMat, s * 0.19, 0.62, 0.06, false);
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.06, 0.12, 0.04), innerEarMat, s * 0.19, 0.61, 0.09, false);
     }
-    addDetailedEyes(headGroup, eyeMat, 0.16, 0.48, 0.24, 0.08, 0.07, true);
+    addPixelEyes(headGroup, type, 0.16, 0.48, 0.24, 0.08, 0.07, true);
     if (isStag) {
       for (const s of [-1, 1]) {
         addShadowMesh(headGroup, new THREE.BoxGeometry(0.055, 0.30, 0.055), antlerMat, s * 0.11, 0.72, 0.11);
@@ -439,7 +491,7 @@ function createMobMesh(type, options = {}) {
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.11, 0.18, 0.08), darkMat, s * 0.14, 0.26, 0.02, false);
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.07, 0.12, 0.04), whiteMat, s * 0.14, 0.24, 0.05, false);
     }
-    addDetailedEyes(headGroup, eyeMat, 0.12, 0.07, 0.245, 0.08, 0.06, false);
+    addPixelEyes(headGroup, type, 0.12, 0.07, 0.24, 0.08, 0.06, false);
     group.add(headGroup);
 
     const tailPivot = new THREE.Group();
@@ -479,7 +531,7 @@ function createMobMesh(type, options = {}) {
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.04, 0.18, 0.04), pinkMat, s * 0.08, 0.23, 0.01, false);
     }
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.07, 0.05, 0.04), pinkMat, 0, 0.01, 0.16, false);
-    addDetailedEyes(headGroup, eyeMat, 0.09, 0.07, 0.155, 0.06, 0.05, false);
+    addPixelEyes(headGroup, type, 0.09, 0.07, 0.15, 0.06, 0.05, false);
     group.add(headGroup);
 
     tail = addShadowMesh(group, new THREE.BoxGeometry(0.15, 0.15, 0.15), whiteMat, 0, 0.24, -0.25, false);
@@ -509,7 +561,7 @@ function createMobMesh(type, options = {}) {
     for (const s of [-1, 1]) {
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.11, 0.16, 0.08), darkMat, s * 0.15, 0.28, 0.04, false);
     }
-    addDetailedEyes(headGroup, eyeMat, 0.12, 0.09, 0.275, 0.08, 0.06, false);
+    addPixelEyes(headGroup, type, 0.12, 0.09, 0.27, 0.08, 0.06, false);
     group.add(headGroup);
 
     const tailPivot = new THREE.Group();
@@ -536,7 +588,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(group, new THREE.BoxGeometry(0.24, 0.06, 0.24), ringMat, 0, 0.45, 0.18, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.25, 0.24, 0.26), headMat, 0, 0.57, 0.20);
     addShadowMesh(group, new THREE.BoxGeometry(0.16, 0.07, 0.18), billMat, 0, 0.52, 0.38, false);
-    addDetailedEyes(group, eyeMat, 0.125, 0.61, 0.25, 0.06, 0.05, true);
+    addPixelEyes(group, type, 0.125, 0.61, 0.25, 0.06, 0.05, true);
     for (const s of [-1, 1]) {
       const wp = new THREE.Group();
       wp.position.set(s * 0.2, 0.35, 0);
@@ -554,7 +606,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(group, new THREE.BoxGeometry(0.50, 0.07, 0.56), shellMat, 0, 0.35, 0, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.66, 0.08, 0.74), rimMat, 0, 0.10, 0, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.24, 0.20, 0.26), headMat, 0, 0.18, 0.43);
-    addDetailedEyes(group, eyeMat, 0.08, 0.22, 0.565, 0.06, 0.05, false);
+    addPixelEyes(group, type, 0.08, 0.22, 0.56, 0.06, 0.05, false);
     for (const [lx, lz] of [[-0.34, 0.20], [0.34, 0.20], [-0.30, -0.24], [0.30, -0.24]]) {
       const flip = addShadowMesh(group, new THREE.BoxGeometry(0.20, 0.07, 0.16), headMat, lx, 0.07, lz, false);
       legs.push(flip);
@@ -575,7 +627,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(group, new THREE.BoxGeometry(0.18, 0.17, 0.18), headMat, 0, 0.06, 0.22, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.07, 0.06, 0.14), beakMat, 0, 0.04, 0.35, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.18, 0.04, 0.24), wingMat, 0, 0.03, -0.28, false);
-    addDetailedEyes(group, eyeMat, 0.09, 0.08, 0.25, 0.05, 0.045, true);
+    addPixelEyes(group, type, 0.09, 0.08, 0.25, 0.05, 0.045, true);
     for (const s of [-1, 1]) {
       const wp = new THREE.Group();
       wp.position.set(s * 0.10, 0.05, 0.02);
@@ -597,7 +649,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(group, new THREE.BoxGeometry(0.15, 0.07, 0.34), accentMat, 0, 0.08, 0, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.04, 0.12, 0.22), finMat, 0, 0.16, -0.02, false);
     addShadowMesh(group, new THREE.BoxGeometry(0.18, 0.04, 0.12), finMat, 0, -0.06, 0.05, false); // pectoral fins
-    addDetailedEyes(group, eyeMat, 0.072, 0.04, 0.14, 0.055, 0.05, true);
+    addPixelEyes(group, type, 0.075, 0.04, 0.14, 0.055, 0.05, true);
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, 0, -0.22);
     addShadowMesh(tailPivot, new THREE.BoxGeometry(0.04, 0.22, 0.18), finMat, 0, 0, -0.09, false);
@@ -610,6 +662,7 @@ function createMobMesh(type, options = {}) {
     bodyMat = new THREE.MeshBasicMaterial({ color: v.wing });
     const rimMat = new THREE.MeshBasicMaterial({ color: v.rim });
     addShadowMesh(group, new THREE.BoxGeometry(0.04, 0.04, 0.18), rimMat, 0, 0, 0, false);
+    addPixelEyes(group, type, 0.011, 0.004, 0.09, 0.016, 0.012, false);
     for (const s of [-1, 1]) {
       const wp = new THREE.Group();
       wp.position.set(s * 0.02, 0, 0);
@@ -640,7 +693,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.36, 0.34, 0.54), headMat, 0, 0.60, 0.26);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.26, 0.20, 0.28), headMat, 0, 0.52, 0.58, false);
     for (const s of [-1, 1]) addShadowMesh(headGroup, new THREE.BoxGeometry(0.10, 0.12, 0.08), bodyMat, s * 0.20, 0.78, 0.14, false);
-    addDetailedEyes(headGroup, eyeMat, 0.18, 0.64, 0.34, 0.09, 0.07, true);
+    addPixelEyes(headGroup, type, 0.18, 0.64, 0.34, 0.09, 0.07, true);
     group.add(headGroup);
     tail = addShadowMesh(group, new THREE.BoxGeometry(0.08, 0.42, 0.08), hoofMat, 0, 1.12, -0.65, false);
   } else if (type === 'zebra') {
@@ -666,7 +719,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.30, 0.30, 0.48), headMat, 0, 0.48, 0.20);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.22, 0.18, 0.18), muzzleMat, 0, 0.42, 0.46, false);
     for (const s of [-1, 1]) addShadowMesh(headGroup, new THREE.BoxGeometry(0.08, 0.16, 0.07), maneMat, s * 0.13, 0.68, 0.06, false);
-    addDetailedEyes(headGroup, eyeMat, 0.155, 0.52, 0.24, 0.08, 0.065, true);
+    addPixelEyes(headGroup, type, 0.15, 0.52, 0.24, 0.08, 0.065, true);
     group.add(headGroup);
     tail = addShadowMesh(group, new THREE.BoxGeometry(0.10, 0.44, 0.10), maneMat, 0, 0.94, -0.58, false);
   } else if (type === 'panda') {
@@ -691,7 +744,7 @@ function createMobMesh(type, options = {}) {
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.16, 0.16, 0.10), blackMat, s * 0.26, 0.32, 0.06, false); // round black ears
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.15, 0.12, 0.04), blackMat, s * 0.14, 0.10, 0.335, false); // eye patches
     }
-    addDetailedEyes(headGroup, eyeMat, 0.14, 0.10, 0.35, 0.06, 0.055, false);
+    addPixelEyes(headGroup, type, 0.14, 0.10, 0.355, 0.08, 0.055, false);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.24, 0.15, 0.12), bodyMat, 0, -0.06, 0.36, false);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.10, 0.07, 0.05), blackMat, 0, -0.02, 0.42, false);
     group.add(headGroup);
@@ -712,7 +765,7 @@ function createMobMesh(type, options = {}) {
     for (const s of [-1, 1]) {
       addShadowMesh(group, new THREE.BoxGeometry(0.14, 0.12, 0.14), bodyMat, s * 0.15, 0.33, 0.14, false);
     }
-    addDetailedEyes(group, eyeMat, 0.15, 0.34, 0.215, 0.09, 0.08, false);
+    addPixelEyes(group, type, 0.15, 0.34, 0.21, 0.09, 0.08, false);
   } else if (type === 'polar_bear') {
     // Massive Arctic Polar Bear with broad snowy coat & thick paws!
     bodyMat = makeCoatMat(textures, 0xf2f6fa, 0xd4dee8, 0xffffff, 'wool', 127);
@@ -733,7 +786,7 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.32, 0.22, 0.26), headMat, 0, -0.06, 0.42, false);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.14, 0.10, 0.06), noseMat, 0, 0.0, 0.55, false);
     for (const s of [-1, 1]) addShadowMesh(headGroup, new THREE.BoxGeometry(0.14, 0.14, 0.08), headMat, s * 0.24, 0.30, 0.06, false);
-    addDetailedEyes(headGroup, eyeMat, 0.16, 0.10, 0.375, 0.08, 0.07, false);
+    addPixelEyes(headGroup, type, 0.16, 0.10, 0.37, 0.08, 0.07, false);
     group.add(headGroup);
     tail = addShadowMesh(group, new THREE.BoxGeometry(0.18, 0.18, 0.16), bodyMat, 0, 0.88, -0.70, false);
   } else if (type === 'goat') {
@@ -760,7 +813,7 @@ function createMobMesh(type, options = {}) {
       horn.rotation.x = -0.35;
       addShadowMesh(headGroup, new THREE.BoxGeometry(0.16, 0.08, 0.07), headMat, s * 0.24, 0.18, 0.04, false);
     }
-    addDetailedEyes(headGroup, eyeMat, 0.175, 0.15, 0.22, 0.08, 0.06, true);
+    addPixelEyes(headGroup, type, 0.17, 0.15, 0.22, 0.08, 0.06, true);
     group.add(headGroup);
     tail = addShadowMesh(group, new THREE.BoxGeometry(0.12, 0.14, 0.14), bodyMat, 0, 0.76, -0.50, false);
   } else if (def.villager) {
@@ -991,7 +1044,10 @@ function createMobMesh(type, options = {}) {
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.52, 0.58, 0.52), headMat, 0, 0.28, 0);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.54, 0.10, 0.54), rivetMat, 0, 0.48, 0.02, false);
     addShadowMesh(headGroup, new THREE.BoxGeometry(0.14, 0.24, 0.14), headMat, 0, 0.14, 0.28, false);
-    addDetailedEyes(headGroup, eyeMat, 0.13, 0.30, 0.27, 0.11, 0.07, false);
+    const golemEye = new THREE.MeshBasicMaterial({ color: 0xc92a2a });
+    for (const sign of [-1, 1]) {
+      addShadowMesh(headGroup, new THREE.BoxGeometry(0.11, 0.07, 0.03), golemEye, sign * 0.13, 0.30, 0.27, false);
+    }
     group.add(headGroup);
   } else if (def.spider) {
     // 40x Upgraded 8-Legged Articulated Night Spider with Glowing Crimson Eyes!
@@ -1418,7 +1474,7 @@ function createMobMesh(type, options = {}) {
     headGroup = new THREE.Group();
     headGroup.position.set(0, legH + h * 0.40, l * 0.42);
     addShadowMesh(headGroup, new THREE.BoxGeometry(w * 0.56, w * 0.54, w * 0.52), headMat, 0, 0, 0.04);
-    addDetailedEyes(headGroup, eyeMat, w * 0.16, w * 0.06, 0.04 + w * 0.265, 0.09, 0.07, false);
+    addPixelEyes(headGroup, type, w * 0.16, w * 0.06, 0.04 + w * 0.26, w * 0.115, w * 0.09, false);
 
     if (type === 'pig') {
       const snoutMat = new THREE.MeshLambertMaterial({ color: 0xe88894 });
@@ -1577,7 +1633,6 @@ export class EntityManager {
     this._npcDummy.rotation.order = 'YXZ';
     this._npcWhite = new THREE.Color(0xffffff);
     this._npcHurt = new THREE.Color(0xff5252);
-    this._chunkBedCache = new Map();
     this._hostileScratch = [];
     this._npcScratch = [];
     this._pathsThisFrame = 0;
@@ -3688,6 +3743,7 @@ export class EntityManager {
               }
               if (!stood) m.pos.set(bed.x + 0.5, bed.y + 0.6, bed.z + 0.5);
             }
+            m.pathTimer = 0;
             m._exitMorningTimer = 9.0;
             m.aiTimer = 0.2;
             m.moving = true;
@@ -3730,6 +3786,7 @@ export class EntityManager {
             if (!m.sleepBed && m._bedScanTimer <= 0) {
               m._bedScanTimer = 2.0 + Math.random() * 1.6;
               m.sleepBed = this._findAvailableBedForVillager(m);
+              m.pathTimer = 0;
               m.path = null;
               m.pathIdx = 0;
             }
@@ -3770,7 +3827,7 @@ export class EntityManager {
 
               // Door-aware A* pathfinding around exterior house walls straight through the front door to the bed!
               m.pathTimer = (m.pathTimer || 0) - dt;
-              if ((!m.path || m.pathIdx >= m.path.length || m.pathTimer <= 0) && this._pathsThisFrame < 3) {
+              if (m.pathTimer <= 0 && this._pathsThisFrame < 3) {
                 this._pathsThisFrame++;
                 m.pathTimer = 2.8 + Math.random() * 1.6;
                 m.path = this._computeVillagerPath(
@@ -3778,6 +3835,7 @@ export class EntityManager {
                   b.x, b.y, b.z,
                   420
                 );
+                if (!m.path?.length) m.pathTimer = 0.5 + Math.random() * 0.5;
                 m.pathIdx = 0;
               }
 
@@ -3824,7 +3882,7 @@ export class EntityManager {
             if (isCivilianVillager && (m._exitMorningTimer || 0) > 0) {
               m._exitMorningTimer -= dt;
               m.pathTimer = (m.pathTimer || 0) - dt;
-              if ((!m.path || m.pathIdx >= m.path.length || m.pathTimer <= 0) && this._pathsThisFrame < 5) {
+              if (m.pathTimer <= 0 && this._pathsThisFrame < 5) {
                 this._pathsThisFrame++;
                 m.pathTimer = 2.6;
                 const tx = Math.floor(m.homePos.x);
@@ -3835,6 +3893,7 @@ export class EntityManager {
                   tx, ty, tz,
                   140
                 );
+                if (!m.path?.length) m.pathTimer = 0.5 + Math.random() * 0.5;
                 m.pathIdx = 0;
               }
               if (m.path && m.pathIdx < m.path.length) {
@@ -3855,7 +3914,7 @@ export class EntityManager {
                 moveZ = Math.cos(m.yaw) * m.def.speed * 0.85;
                 tryOpenDoorAhead(m, moveX, moveZ, wp);
               } else {
-                m._exitMorningTimer = 0;
+                if (m.path && m.pathIdx >= m.path.length) m._exitMorningTimer = 0;
               }
             } else if (m.mineshaftPatrol) {
               // Underground Mineshaft Patrol Trio walking along wooden mineshaft tunnel waypoints!
@@ -4222,11 +4281,6 @@ export class EntityManager {
       }
     }
 
-    // Sync GPU-Instanced Villagers, Soldiers & Iron Golems (~30 total draw calls for 500+ NPCs!)
-    if (this._npcPools) {
-      this._syncNpcInstances(player);
-    }
-
     // Animate shared 16x24 pixel-art burning mob flame texture at 14 FPS ONLY while at least 1 mob is burning!
     if (anyMobBurning && this._mobFireCtx) {
       this._mobFireAnimClock += dt;
@@ -4476,14 +4530,11 @@ export class EntityManager {
 
   _getBedsInChunk(cx, cz) {
     const ck = this.world.chunkKey(cx, cz);
-    const now = performance.now();
-    const cached = this._chunkBedCache.get(ck);
-    if (cached && now - cached.t < 60000) return cached.beds;
-    // Frame-budget cap: never scan more than 2 new chunks per frame so nightfall in a Mega City causes ZERO stutters!
-    if ((this._bedScansThisFrame || 0) >= 2) return cached ? cached.beds : [];
-    this._bedScansThisFrame = (this._bedScansThisFrame || 0) + 1;
     const chunk = this.world.chunks.get(ck);
     if (!chunk) return [];
+    if (chunk.beds) return chunk.beds;
+    if (this._bedScansThisFrame >= 2) return [];
+    this._bedScansThisFrame++;
     const data = chunk.data;
     const ox = cx << 4;
     const oz = cz << 4;
@@ -4514,8 +4565,7 @@ export class EntityManager {
         }
       }
     }
-    if (this._chunkBedCache.size > 512) this._chunkBedCache.clear();
-    this._chunkBedCache.set(ck, { t: now, beds });
+    chunk.beds = beds;
     return beds;
   }
 
@@ -4582,6 +4632,32 @@ export class EntityManager {
     const packKey = (x, y, z) => ((x - sx + 64) << 18) | ((z - sz + 64) << 10) | (y & 1023);
     const startKey = packKey(sx, sy, sz);
     const open = [{ x: sx, y: sy, z: sz, g: 0, f: Math.abs(tx - sx) + Math.abs(tz - sz) + Math.abs(ty - sy) * 2, parent: null }];
+    // Binary min-heap avoids a full frontier scan at every expansion.
+    const push = node => {
+      let i = open.length;
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (open[parent].f <= node.f) break;
+        open[i] = open[parent];
+        i = parent;
+      }
+      open[i] = node;
+    };
+    const pop = () => {
+      const root = open[0], last = open.pop();
+      if (open.length) {
+        let i = 0;
+        while (i * 2 + 1 < open.length) {
+          let child = i * 2 + 1;
+          if (child + 1 < open.length && open[child + 1].f < open[child].f) child++;
+          if (open[child].f >= last.f) break;
+          open[i] = open[child];
+          i = child;
+        }
+        open[i] = last;
+      }
+      return root;
+    };
     const gScore = new Map([[startKey, 0]]);
     const closed = new Set();
     let bestNode = open[0];
@@ -4590,13 +4666,7 @@ export class EntityManager {
     let expanded = 0;
 
     while (open.length > 0 && expanded < maxNodes) {
-      let bestIdx = 0;
-      for (let i = 1; i < open.length; i++) {
-        if (open[i].f < open[bestIdx].f) bestIdx = i;
-      }
-      const cur = open[bestIdx];
-      open[bestIdx] = open[open.length - 1];
-      open.pop();
+      const cur = pop();
 
       const cKey = packKey(cur.x, cur.y, cur.z);
       if (closed.has(cKey)) continue;
@@ -4635,13 +4705,14 @@ export class EntityManager {
         if (closed.has(nKey)) continue;
         const bAt = world.getBlock(nx, ny, nz);
         // Strong preference for routing cleanly through doorways (0.75 cost) so villagers ALWAYS seek & use their door!
-        const stepCost = isDoorBlock(bAt) ? 0.75 : (ny === cur.y ? 1.0 : 1.25);
+        const onPath = world.getBlock(nx, ny - 1, nz) === BLOCK.DIRT_PATH;
+        const stepCost = isDoorBlock(bAt) ? 0.75 : (onPath ? 0.85 : (ny === cur.y ? 1.0 : 1.25));
         const ng = cur.g + stepCost;
         const prevG = gScore.get(nKey);
         if (prevG !== undefined && ng >= prevG) continue;
         gScore.set(nKey, ng);
         const nh = Math.abs(tx - nx) + Math.abs(tz - nz) + Math.abs(ty - ny) * 2;
-        open.push({ x: nx, y: ny, z: nz, g: ng, f: ng + nh * 1.12, parent: cur });
+        push({ x: nx, y: ny, z: nz, g: ng, f: ng + nh * 1.12, parent: cur });
       }
     }
 
@@ -4668,6 +4739,7 @@ export class EntityManager {
 
     const makeInst = (geo, mat, cap, castShadow = false) => {
       const m = new THREE.InstancedMesh(geo, mat, cap);
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       m.count = 0;
       m.visible = false;
       m.frustumCulled = false;
@@ -4891,6 +4963,22 @@ export class EntityManager {
     this._npcPools = pools;
   }
 
+  // Use the final camera (including third person), once per model. Keep
+  // simulation independent of visibility and retain nearby shadow casters.
+  prepareRender(player, frustum, shadowPass) {
+    const bounds = this._mobBounds ||= new THREE.Sphere();
+    for (const mob of this.mobs) {
+      bounds.center.copy(mob.pos);
+      bounds.center.y += mob.height * 0.5;
+      bounds.radius = Math.max(2, mob.height, mob.def.size[0], mob.def.size[2]) + 0.5;
+      const visible = frustum.intersectsSphere(bounds) ||
+        (shadowPass && mob.pos.distanceToSquared(player.pos) < MOB_SHADOW_DIST * MOB_SHADOW_DIST);
+      if (mob.mesh) mob.mesh.visible = visible;
+      else mob._inView = visible;
+    }
+    if (this._npcPools) this._syncNpcInstances(player);
+  }
+
   _syncNpcInstances(player) {
     const pools = this._npcPools;
     if (!pools) return;
@@ -4907,24 +4995,13 @@ export class EntityManager {
     const px = player.pos.x;
     const pz = player.pos.z;
     const maxRenderDistSq = 128 * 128;
-    // Fast view-cone culling behind player (skips ~60% of Mega City GPU instances & JS matrix writes!)
-    const hasYaw = typeof player.yaw === 'number';
-    const fwdX = hasYaw ? -Math.sin(player.yaw) : 0;
-    const fwdZ = hasYaw ? -Math.cos(player.yaw) : -1;
-
     for (let i = 0; i < this.mobs.length; i++) {
       const m = this.mobs[i];
-      if (!m.instancedNpc) continue;
+      if (!m.instancedNpc || !m._inView) continue;
       const dx = m.pos.x - px;
       const dz = m.pos.z - pz;
       const d2 = dx * dx + dz * dz;
       if (d2 > maxRenderDistSq) continue;
-      // Behind-camera view-cone cull beyond 12m (keeps close shadow casters & peripheral vision intact!)
-      if (hasYaw && d2 > 144) {
-        const dotFwd = dx * fwdX + dz * fwdZ;
-        if (dotFwd < 0 && dotFwd * dotFwd > d2 * 0.14) continue;
-      }
-
       const pKey = m._npcPoolKey || (m.type === 'villager' ? `villager_${m.profession || 'Farmer'}` : m.type);
       const pool = pools[pKey];
       if (!pool || pool.count >= pool.cap) continue;
@@ -5025,8 +5102,16 @@ export class EntityManager {
         im.count = p.count;
         im.visible = vis;
         if (vis) {
+          // Instance buffers reserve room for hundreds of NPCs. Only the
+          // visible prefix changes, even when the last frame wasn't drawn.
+          im.instanceMatrix.clearUpdateRanges();
+          im.instanceMatrix.addUpdateRange(0, p.count * 16);
           im.instanceMatrix.needsUpdate = true;
-          if (needColorUpload && im.instanceColor) im.instanceColor.needsUpdate = true;
+          if (needColorUpload && im.instanceColor) {
+            im.instanceColor.clearUpdateRanges();
+            im.instanceColor.addUpdateRange(0, p.count * 3);
+            im.instanceColor.needsUpdate = true;
+          }
         }
       }
     }
@@ -5433,7 +5518,6 @@ export class EntityManager {
         }
       }
     }
-    this._chunkBedCache.clear();
     for (const crowd of this.megaCrowds.values()) {
       this.group.remove(crowd.group);
       if (crowd.batches) {

@@ -536,7 +536,7 @@ export class World {
     this.onFluidMix = null;       // optional callback (x, y, z, newBlockId)
     this.onFireIgniteTnt = null;  // optional callback (x, y, z)
     this.megaStructures = new Map(); // numeric key -> { type, x, y, z, radius, villagersSpawned }
-    this._roadRegionCache = new Map(); // "rgx,rgz" -> Array<{ ax, az, bx, bz, bend, minX, maxX, minZ, maxZ }>
+    this._roadRegionCache = new Map(); // Region key -> curves, junctions and per-chunk index
     this._megaChunkCache = new Map();  // chunkKey -> mega info | null (eliminates repeated noise lookups!)
     this._megaCityPlanCache = new Map(); // "originCx,originCz" -> deterministic procedural Mega City layout plan
     this._dungeonPlanCache = new Map();  // "originCx,originCz" -> massive sprawling underground dungeon layout plan
@@ -6038,14 +6038,95 @@ export class World {
     }
   }
 
-  // Deterministic Single-Entrance Trunk-and-Split Road Network (Clean Minimum Spanning Tree + Slope-Clamped Elevation Profiles!)
-  // Every Village, Castle, Pyramid & Underground Village has ONE clean path leaving ONE entrance, which splits at junctions!
-  // Only sample terrain along roads actually touched by a chunk or a distant tile.
+  // Index the actual curve, including bends around buildings. Five blocks covers
+  // shoulders (4.6) and the widest distant road sample (4.4). Keep a range per
+  // road so a bend doesn't count as a junction with itself.
+  _indexRoads(segs, rgx, rgz) {
+    const cells = new Array(32 * 32);
+    const x0 = rgx * 32, z0 = rgz * 32;
+    for (const seg of segs) {
+      const xs = seg.profileX, zs = seg.profileZ;
+      const distance = seg.distance = new Float32Array(xs.length);
+      for (let i = 0; i < xs.length - 1; i++) {
+        const ax = xs[i], az = zs[i], bx = xs[i + 1], bz = zs[i + 1];
+        distance[i + 1] = distance[i] + Math.hypot(bx - ax, bz - az);
+        const minX = Math.max(0, Math.floor((Math.min(ax, bx) - 5) / 16) - x0);
+        const maxX = Math.min(31, Math.floor((Math.max(ax, bx) + 5) / 16) - x0);
+        const minZ = Math.max(0, Math.floor((Math.min(az, bz) - 5) / 16) - z0);
+        const maxZ = Math.min(31, Math.floor((Math.max(az, bz) + 5) / 16) - z0);
+        for (let z = minZ; z <= maxZ; z++) {
+          for (let x = minX; x <= maxX; x++) {
+            const list = cells[x + z * 32] ||= [];
+            const last = list[list.length - 1];
+            if (last && last.seg === seg) last.end = i + 1;
+            else list.push({ seg, first: i, end: i + 1 });
+          }
+        }
+      }
+    }
+    return cells;
+  }
+
+  _sampleRoad(hits, wx, wz, out) {
+    let nearest = Infinity;
+    out.bestSeg = null;
+    out.closeCount = 0;
+    for (const { seg, first, end } of hits) {
+      const xs = seg.profileX, zs = seg.profileZ;
+      let best = Infinity, index = first, fraction = 0;
+      for (let i = first; i < end; i++) {
+        const dx = xs[i + 1] - xs[i], dz = zs[i + 1] - zs[i];
+        const rx = wx - xs[i], rz = wz - zs[i];
+        const t = Math.max(0, Math.min(1, (rx * dx + rz * dz) / (dx * dx + dz * dz || 1)));
+        const ex = rx - t * dx, ez = rz - t * dz;
+        const d2 = ex * ex + ez * ez;
+        if (d2 < best) { best = d2; index = i; fraction = t; }
+      }
+      if (best <= 2.85 * 2.85) out.closeCount++;
+      if (best >= nearest) continue;
+      nearest = best;
+      out.bestSeg = seg;
+      out.index = index;
+      out.fraction = fraction;
+      const a = seg.distance[index];
+      out.bestAlong = a + fraction * (seg.distance[index + 1] - a);
+    }
+    out.minD = Math.sqrt(nearest);
+    return out;
+  }
+
+  _roadHeight({ bestSeg, index, fraction }) {
+    const p = this._roadProfile(bestSeg);
+    const y = Math.round(p[index] + fraction * (p[index + 1] - p[index]));
+    return Math.max(SEA_LEVEL + 1, Math.min(CHUNK_HEIGHT - 12, y));
+  }
+
   _roadProfile(seg) {
     if (seg.profileY) return seg.profileY;
-    const { profileX: profX, profileZ: profZ, ay, by, len } = seg;
+    const { profileX: profX, profileZ: profZ, ay, by, distance } = seg;
     const N = profX.length - 1;
-    const stepDist = len / N;
+    // Keep level landings at junctions and distribute climbs along the real
+    // travelled distance, even where obstacle avoidance compresses samples.
+    const total = distance[N];
+    const landing = seg.approaches?.length === 1 ? 0 : Math.min(5, Math.max(0, (total - Math.abs(by - ay) / 0.44) * 0.5));
+    const limits = new Float32Array(N + 1);
+    for (let i = 1; i <= N; i++) {
+      const from = Math.max(landing, distance[i - 1]);
+      const to = Math.min(total - landing, distance[i]);
+      limits[i] = Math.max(0, to - from) * 0.44;
+    }
+    // Tight corners have a shorter inside lane. Ease the climb there so
+    // neighboring blocks on the inside of a turn stay walkable.
+    for (let i = 1; i < N; i++) {
+      const before = distance[i] - distance[i - 1];
+      const after = distance[i + 1] - distance[i];
+      const dot = (profX[i] - profX[i - 1]) * (profX[i + 1] - profX[i]) +
+        (profZ[i] - profZ[i - 1]) * (profZ[i + 1] - profZ[i]);
+      if (dot < 0.7 * before * after) {
+        limits[i] *= 0.3;
+        limits[i + 1] *= 0.3;
+      }
+    }
     const prof = new Float32Array(N + 1);
     const isWaterArr = new Uint8Array(N + 1);
     for (let i = 1; i < N; i++) {
@@ -6054,21 +6135,38 @@ export class World {
       if (th <= SEA_LEVEL) isWaterArr[i] = 1;
       prof[i] = th <= SEA_LEVEL ? SEA_LEVEL + 1 : th;
     }
-    // Strict bidirectional slope-clamping (max ~0.42 vertical blocks per horizontal block -> NEVER a 2+ block cliff!)
-    const maxStep = Math.max(0.45, stepDist * 0.44);
+    // Branches can run alongside the entrance before they split. Give
+    // overlapping lanes the same ramp and a level floor under the pavilion.
+    const ramp = new Float32Array(N + 1);
+    for (const j of seg.approaches || []) {
+      const g = j.gate;
+      const dx = j.x - g.x, dz = j.z - g.z;
+      const len = Math.hypot(dx, dz);
+      for (let i = 1; i < N; i++) {
+        const x = profX[i] - g.x, z = profZ[i] - g.z;
+        const along = Math.max(0, Math.min(len, (x * dx + z * dz) / len));
+        const offset = Math.hypot(x - dx * along / len, z - dz * along / len);
+        if (offset > 7) continue;
+        const t = Math.max(0, Math.min(1, (along - 1) / (len - 6)));
+        ramp[i] = Math.max(SEA_LEVEL + 1, g.y + (j.y - g.y) * t);
+      }
+    }
+
     for (let pass = 0; pass < 4; pass++) {
       prof[0] = ay;
       prof[N] = by;
       for (let i = 1; i < N; i++) {
-        const lo = prof[i - 1] - maxStep;
-        const hi = prof[i - 1] + maxStep;
+        if (ramp[i]) { prof[i] = ramp[i]; continue; }
+        const lo = prof[i - 1] - limits[i];
+        const hi = prof[i - 1] + limits[i];
         if (prof[i] < lo) prof[i] = lo;
         else if (prof[i] > hi) prof[i] = hi;
         if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
       }
       for (let i = N - 1; i >= 1; i--) {
-        const lo = prof[i + 1] - maxStep;
-        const hi = prof[i + 1] + maxStep;
+        if (ramp[i]) { prof[i] = ramp[i]; continue; }
+        const lo = prof[i + 1] - limits[i + 1];
+        const hi = prof[i + 1] + limits[i + 1];
         if (prof[i] < lo) prof[i] = lo;
         else if (prof[i] > hi) prof[i] = hi;
         if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
@@ -6270,7 +6368,7 @@ export class World {
     }
 
     // Helper: Build a canonical, slope-clamped, strictly structure-avoiding curved road/bridge segment!
-    const buildSegment = (ax, ay, az, bx, by, bz, bend, isSpur = false, skipNode = -1) => {
+    const buildSegment = (ax, ay, az, bx, by, bz, bend, isSpur = false) => {
       // Canonical endpoint ordering guarantees bit-identical curves on both sides of any 32-chunk region border!
       if (!isSpur && (ax > bx || (ax === bx && az > bz))) {
         const tx = ax, ty = ay, tz = az;
@@ -6282,6 +6380,34 @@ export class World {
       const dx = bx - ax, dz = bz - az;
       const nx = -dz / len, nz = dx / len;
       const N = Math.max(4, Math.min(540, Math.ceil(len / 2.0)));
+      // Smoothing stays inside the curve's bounds. Expand those bounds by
+      // every reachable obstacle before allocating or bending the polyline.
+      let left = Math.min(ax, bx) - Math.abs(bend) - 1;
+      let right = Math.max(ax, bx) + Math.abs(bend) + 1;
+      let north = Math.min(az, bz) - Math.abs(bend) - 1;
+      let south = Math.max(az, bz) + Math.abs(bend) + 1;
+      const localObs = [];
+      if (!isSpur && N >= 6) {
+        for (const o of roadObstacles) {
+          if (o.x + o.r < left - 139 || o.x - o.r > right + 139 ||
+              o.z + o.r < north - 139 || o.z - o.r > south + 139) continue;
+          localObs.push(o);
+        }
+        let expanded;
+        do {
+          expanded = false;
+          for (const o of localObs) {
+            if (o.maxX + 7 < left || o.minX - 7 > right ||
+                o.maxZ + 7 < north || o.minZ - 7 > south) continue;
+            if (o.minX - 7 < left) { left = o.minX - 7; expanded = true; }
+            if (o.maxX + 7 > right) { right = o.maxX + 7; expanded = true; }
+            if (o.minZ - 7 < north) { north = o.minZ - 7; expanded = true; }
+            if (o.maxZ + 7 > south) { south = o.maxZ + 7; expanded = true; }
+          }
+        } while (expanded);
+      }
+      if (right + 12 < rgx * 512 || left - 12 >= (rgx + 1) * 512 ||
+          south + 12 < rgz * 512 || north - 12 >= (rgz + 1) * 512) return null;
       const profX = new Float32Array(N + 1);
       const profZ = new Float32Array(N + 1);
 
@@ -6292,85 +6418,85 @@ export class World {
         profZ[i] = az + dz * t + nz * curve;
       }
 
-      // Smoothly deflect highway centerline AROUND EVERY structure box (INCLUDING endpoint cities/villages so highways never clip their corners!)
-      if (!isSpur && N >= 6) {
-        const segMinX = Math.min(ax, bx) - Math.abs(bend) - 140;
-        const segMaxX = Math.max(ax, bx) + Math.abs(bend) + 140;
-        const segMinZ = Math.min(az, bz) - Math.abs(bend) - 140;
-        const segMaxZ = Math.max(az, bz) + Math.abs(bend) + 140;
-        const localObs = [];
-        for (let oi = 0; oi < roadObstacles.length; oi++) {
-          const o = roadObstacles[oi];
-          if (skipNode >= 0 && o.nodeIdx === skipNode) continue;
-          if (o.x + o.r < segMinX || o.x - o.r > segMaxX || o.z + o.r < segMinZ || o.z - o.r > segMaxZ) continue;
-          localObs.push(o);
-        }
-
-        if (localObs.length > 0) {
-          for (let pass = 0; pass < 8; pass++) {
-            for (let i = 1; i < N; i++) {
-              let px = profX[i], pz = profZ[i];
-              for (let oi = 0; oi < localObs.length; oi++) {
-                const o = localObs[oi];
-                // Exact axis-aligned box repulsion (+ 6-block road clearance!) prevents corner clipping on huge Mega Cities & Villages!
-                if (o.minX !== undefined) {
-                  const padB = 6.5;
-                  const bx0 = o.minX - padB, bx1 = o.maxX + padB;
-                  const bz0 = o.minZ - padB, bz1 = o.maxZ + padB;
-                  if (px > bx0 && px < bx1 && pz > bz0 && pz < bz1) {
-                    const dL = px - bx0, dR = bx1 - px;
-                    const dT = pz - bz0, dB = bz1 - pz;
-                    const m = Math.min(dL, dR, dT, dB);
-                    if (m === dL) px -= dL * 0.92;
-                    else if (m === dR) px += dR * 0.92;
-                    else if (m === dT) pz -= dT * 0.92;
-                    else pz += dB * 0.92;
-                  }
-                } else {
-                  const oxD = px - o.x, ozD = pz - o.z;
-                  const dist = Math.hypot(oxD, ozD);
-                  const clearR = o.r + 6.5;
-                  if (dist < clearR) {
-                    const push = (clearR - dist) * 0.92;
-                    if (dist > 0.1) { px += (oxD / dist) * push; pz += (ozD / dist) * push; }
-                    else { px += nx * clearR; pz += nz * clearR; }
-                  }
-                }
-              }
-              profX[i] = px;
-              profZ[i] = pz;
-            }
-            for (let i = 1; i < N; i++) {
-              profX[i] = profX[i - 1] * 0.22 + profX[i] * 0.56 + profX[i + 1] * 0.22;
-              profZ[i] = profZ[i - 1] * 0.22 + profZ[i] * 0.56 + profZ[i + 1] * 0.22;
-            }
-          }
-          // Final hard push strictly outside every structure chunk box so ZERO highway sample can ever be skipped by a structure chunk!
+      if (localObs.length > 0) {
+        for (let pass = 0; pass < 8; pass++) {
           for (let i = 1; i < N; i++) {
             let px = profX[i], pz = profZ[i];
             for (let oi = 0; oi < localObs.length; oi++) {
               const o = localObs[oi];
+              // Exact axis-aligned box repulsion (+ 6-block road clearance!) prevents corner clipping on huge Mega Cities & Villages!
               if (o.minX !== undefined) {
-                const padB = 5.0;
+                const padB = 6.5;
                 const bx0 = o.minX - padB, bx1 = o.maxX + padB;
                 const bz0 = o.minZ - padB, bz1 = o.maxZ + padB;
                 if (px > bx0 && px < bx1 && pz > bz0 && pz < bz1) {
                   const dL = px - bx0, dR = bx1 - px;
                   const dT = pz - bz0, dB = bz1 - pz;
                   const m = Math.min(dL, dR, dT, dB);
-                  if (m === dL) px = bx0;
-                  else if (m === dR) px = bx1;
-                  else if (m === dT) pz = bz0;
-                  else pz = bz1;
+                  if (m === dL) px -= dL * 0.92;
+                  else if (m === dR) px += dR * 0.92;
+                  else if (m === dT) pz -= dT * 0.92;
+                  else pz += dB * 0.92;
+                }
+              } else {
+                const oxD = px - o.x, ozD = pz - o.z;
+                const dist = Math.hypot(oxD, ozD);
+                const clearR = o.r + 6.5;
+                if (dist < clearR) {
+                  const push = (clearR - dist) * 0.92;
+                  if (dist > 0.1) { px += (oxD / dist) * push; pz += (ozD / dist) * push; }
+                  else { px += nx * clearR; pz += nz * clearR; }
                 }
               }
             }
             profX[i] = px;
             profZ[i] = pz;
           }
+          for (let i = 1; i < N; i++) {
+            profX[i] = profX[i - 1] * 0.22 + profX[i] * 0.56 + profX[i + 1] * 0.22;
+            profZ[i] = profZ[i - 1] * 0.22 + profZ[i] * 0.56 + profZ[i + 1] * 0.22;
+          }
+        }
+        // Final hard push strictly outside every structure chunk box so ZERO highway sample can ever be skipped by a structure chunk!
+        for (let i = 1; i < N; i++) {
+          let px = profX[i], pz = profZ[i];
+          for (let oi = 0; oi < localObs.length; oi++) {
+            const o = localObs[oi];
+            if (o.minX !== undefined) {
+              const padB = 5.0;
+              const bx0 = o.minX - padB, bx1 = o.maxX + padB;
+              const bz0 = o.minZ - padB, bz1 = o.maxZ + padB;
+              if (px > bx0 && px < bx1 && pz > bz0 && pz < bz1) {
+                const dL = px - bx0, dR = bx1 - px;
+                const dT = pz - bz0, dB = bz1 - pz;
+                const m = Math.min(dL, dR, dT, dB);
+                if (m === dL) px = bx0;
+                else if (m === dR) px = bx1;
+                else if (m === dT) pz = bz0;
+                else pz = bz1;
+              }
+            }
+          }
+          profX[i] = px;
+          profZ[i] = pz;
         }
       }
 
+      // Collapse short switchbacks caused by repulsion at a box corner.
+      // Only shortcut within one lane width, preserving obstacle clearance.
+      for (let i = 0; i < N - 3; i++) {
+        for (let k = Math.min(i + 24, N); k >= i + 4; k--) {
+          const vx = profX[k] - profX[i], vz = profZ[k] - profZ[i];
+          if (vx * vx + vz * vz > 9) continue;
+          for (let j = i + 1; j < k; j++) {
+            const t = (j - i) / (k - i);
+            profX[j] = profX[i] + vx * t;
+            profZ[j] = profZ[i] + vz * t;
+          }
+          i = k - 1;
+          break;
+        }
+      }
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (let i = 0; i <= N; i++) {
         const px = profX[i], pz = profZ[i];
@@ -6380,6 +6506,10 @@ export class World {
         if (pz > maxZ) maxZ = pz;
       }
       const pad = 12;
+      // The graph needs the whole search halo. Only retain curves that can
+      // affect this region after all obstacle deflections have finished.
+      if (maxX + pad < rgx * 512 || minX - pad >= (rgx + 1) * 512 ||
+          maxZ + pad < rgz * 512 || minZ - pad >= (rgz + 1) * 512) return null;
       return {
         ax, ay, az, bx, by, bz, bend, len,
         profileX: profX,
@@ -6454,7 +6584,7 @@ export class World {
         const jz = Math.round(bestEnt.z + bestEnt.dz * spurLen);
         const rawJH = this.getTerrainHeight(jx, jz);
         const isWaterJ = rawJH <= SEA_LEVEL;
-        const maxDeltaJ = Math.floor(spurLen * 0.42);
+        const maxDeltaJ = Math.floor((spurLen - 6) * 0.42);
         const clampedJH = Math.max(bestEnt.y - maxDeltaJ, Math.min(bestEnt.y + maxDeltaJ, isWaterJ ? (SEA_LEVEL + 1) : rawJH));
         const jy = Math.max(SEA_LEVEL + 1, clampedJH);
         junctions[i] = { gate: bestEnt, x: jx, z: jz, y: jy, isWater: isWaterJ, deg: deg[i] };
@@ -6466,8 +6596,11 @@ export class World {
       for (let i = 0; i < nCount; i++) {
         const jn = junctions[i];
         if (!jn || jn.deg === 0) continue;
-        const spurSeg = buildSegment(jn.gate.x, jn.gate.y, jn.gate.z, jn.x, jn.y, jn.z, 0, true, i);
-        if (spurSeg) segs.push(spurSeg);
+        const spurSeg = buildSegment(jn.gate.x, jn.gate.y, jn.gate.z, jn.x, jn.y, jn.z, 0, true);
+        if (spurSeg) {
+          spurSeg.approaches = [jn];
+          segs.push(spurSeg);
+        }
         if (jn.deg >= 2) {
           const hCx = Math.floor(jn.x / 16);
           const hCz = Math.floor(jn.z / 16);
@@ -6496,17 +6629,20 @@ export class World {
         const hA = Math.min(ju.x, jv.x) * 3 + Math.max(ju.x, jv.x);
         const hB = Math.min(ju.z, jv.z) * 5 + Math.max(ju.z, jv.z);
         const bend = (coordHash(hA, hB, this.seed + 4441) - 0.5) * Math.min(34, len * 0.10);
-        const seg = buildSegment(ju.x, ju.y, ju.z, jv.x, jv.y, jv.z, bend, false, -1);
-        if (seg) segs.push(seg);
+        const seg = buildSegment(ju.x, ju.y, ju.z, jv.x, jv.y, jv.z, bend);
+        if (seg) {
+          seg.approaches = [ju, jv];
+          segs.push(seg);
+        }
       }
 
-      const bundle = { segs, hubs };
+      const bundle = { segs, hubs, cells: this._indexRoads(segs, rgx, rgz) };
       if (this._roadRegionCache.size > (this._roadCacheLimit || 48)) this._roadRegionCache.clear();
       this._roadRegionCache.set(rKey, bundle);
       return bundle;
     }
 
-    const emptyBundle = { segs: [], hubs: [] };
+    const emptyBundle = { segs: [], hubs: [], cells: [] };
     this._roadRegionCache.set(rKey, emptyBundle);
     return emptyBundle;
   }
@@ -6514,18 +6650,9 @@ export class World {
   stampConnectingPaths(cx, cz, ox, oz, heights, biomes, setLocal, getLocal, noTreeMask) {
     const bundle = this._getRoadSegmentsForChunk(cx, cz);
     if (!bundle) return;
-    const segs = Array.isArray(bundle) ? bundle : bundle.segs;
-    const hubs = Array.isArray(bundle) ? [] : (bundle.hubs || []);
-    if (!segs || segs.length === 0) return;
-
-    // Fast chunk-level AABB cull so 90%+ of chunks exit immediately!
-    const hits = [];
+    const hits = bundle.cells[(cx & 31) + (cz & 31) * 32] || [];
+    const hubs = bundle.hubs;
     const cMaxX = ox + 15, cMaxZ = oz + 15;
-    for (let i = 0; i < segs.length; i++) {
-      const s = segs[i];
-      if (cMaxX < s.minX || ox > s.maxX || cMaxZ < s.minZ || oz > s.maxZ) continue;
-      hits.push(s);
-    }
     const nearHubs = [];
     const seenHubKeys = new Set();
     const collectNearHubs = (hubList) => {
@@ -6558,89 +6685,8 @@ export class World {
     }
     if (hits.length === 0 && nearHubs.length === 0) return;
 
-    const evalDistToHits = (wx, wz) => {
-      let minD = 999, bestAlong = 0, bestT = 0.5, bestSeg = null, closeCount = 0;
-      for (let hi = 0; hi < hits.length; hi++) {
-        const s = hits[hi];
-        const pX = s.profileX;
-        const pZ = s.profileZ;
-        let d = 999, tBest = 0.5;
-        if (pX && pZ && pX.length > 1) {
-          // Exact full-polyline closest-point search (coarse stride-6 + local ±8 refinement) so heavily deflected curves around Mega Cities NEVER drop gaps!
-          const maxIdx = pX.length - 1;
-          let bestD2 = 1e9;
-          let bestCoarse = 0;
-          if (maxIdx <= 32) {
-            for (let i = 0; i < maxIdx; i++) {
-              const x0 = pX[i], z0 = pZ[i];
-              const sx = pX[i + 1] - x0, sz = pZ[i + 1] - z0;
-              const sLen2 = sx * sx + sz * sz || 1;
-              const u = Math.max(0, Math.min(1, ((wx - x0) * sx + (wz - z0) * sz) * (1 / sLen2)));
-              const rx = wx - (x0 + sx * u);
-              const rz = wz - (z0 + sz * u);
-              const d2 = rx * rx + rz * rz;
-              if (d2 < bestD2) {
-                bestD2 = d2;
-                tBest = (i + u) / maxIdx;
-              }
-            }
-          } else {
-            let coarseD2 = 1e9;
-            for (let i = 0; i <= maxIdx; i += 6) {
-              const rx = wx - pX[i], rz = wz - pZ[i];
-              const d2 = rx * rx + rz * rz;
-              if (d2 < coarseD2) { coarseD2 = d2; bestCoarse = i; }
-            }
-            const iStart = Math.max(0, bestCoarse - 12);
-            const iEnd = Math.min(maxIdx - 1, bestCoarse + 12);
-            for (let i = iStart; i <= iEnd; i++) {
-              const x0 = pX[i], z0 = pZ[i];
-              const sx = pX[i + 1] - x0, sz = pZ[i + 1] - z0;
-              const sLen2 = sx * sx + sz * sz || 1;
-              const u = Math.max(0, Math.min(1, ((wx - x0) * sx + (wz - z0) * sz) * (1 / sLen2)));
-              const rx = wx - (x0 + sx * u);
-              const rz = wz - (z0 + sz * u);
-              const d2 = rx * rx + rz * rz;
-              if (d2 < bestD2) {
-                bestD2 = d2;
-                tBest = (i + u) / maxIdx;
-              }
-            }
-          }
-          d = Math.sqrt(bestD2);
-        } else {
-          const dx = s.bx - s.ax;
-          const dz = s.bz - s.az;
-          const invLen2 = 1 / (dx * dx + dz * dz);
-          const t = Math.max(0, Math.min(1, ((wx - s.ax) * dx + (wz - s.az) * dz) * invLen2));
-          const nx = -dz / s.len;
-          const nz = dx / s.len;
-          const curve = Math.sin(t * Math.PI) * s.bend;
-          const px = s.ax + dx * t + nx * curve;
-          const pz = s.az + dz * t + nz * curve;
-          d = Math.hypot(wx - px, wz - pz);
-          tBest = t;
-        }
-        if (d <= 2.85) closeCount++;
-        if (d < minD) {
-          minD = d;
-          bestAlong = tBest * s.len;
-          bestT = tBest;
-          bestSeg = s;
-        }
-      }
-      return { minD, bestAlong, bestT, bestSeg, closeCount };
-    };
-
-    const sampleSegY = (seg, t) => {
-      if (!seg) return SEA_LEVEL + 1;
-      const prof = this._roadProfile(seg);
-      const fIdx = Math.max(0, Math.min(prof.length - 1, t * (prof.length - 1)));
-      const i0 = Math.floor(fIdx);
-      const i1 = Math.min(prof.length - 1, i0 + 1);
-      const frac = fIdx - i0;
-      return Math.max(SEA_LEVEL + 1, Math.min(CHUNK_HEIGHT - 12, Math.round(prof[i0] + (prof[i1] - prof[i0]) * frac)));
-    };
+    const sample = {};
+    const evalDistToHits = (wx, wz) => this._sampleRoad(hits, wx, wz, sample);
 
     for (let lz = 0; lz < 16; lz++) {
       const wz = oz + lz;
@@ -6649,14 +6695,14 @@ export class World {
         const idx2 = lx + (lz << 4);
         const biome = biomes[idx2];
 
-        const { minD: minDist, bestAlong, bestT, bestSeg, closeCount } = evalDistToHits(wx, wz);
+        const { minD: minDist, bestAlong, closeCount } = evalDistToHits(wx, wz);
         if (minDist > 4.6) continue;
 
         // Clear tree exclusion buffer around roads so canopies never block highways!
         if (minDist <= 4.0) noTreeMask[idx2] = 1;
 
         const h = heights[idx2];
-        const roadY = sampleSegY(bestSeg, bestT);
+        const roadY = this._roadHeight(sample);
         const isDesertRoad = biome === 'Desert' || biome === 'Badlands';
         let distToNearestHub = 999;
         for (let hi = 0; hi < nearHubs.length; hi++) {
@@ -6672,7 +6718,7 @@ export class World {
           const by = roadY;
           const onPostPeriod = Math.abs((bestAlong % 6) - 3) < 0.72;
           if (minDist <= 2.38) {
-            let nearLand = !isWaterBridge;
+            let nearLand = false;
             if (isWaterBridge) {
               for (let dz = -2; dz <= 2 && !nearLand; dz++) {
                 for (let dx = -2; dx <= 2 && !nearLand; dx++) {
@@ -6693,7 +6739,7 @@ export class World {
               setLocal(lx, by - 1, lz, BLOCK.STONE_BRICKS);
             }
             if (isRail) {
-              setLocal(lx, by + 1, lz, onPostPeriod ? BLOCK.AIR : (isViaductBridge ? BLOCK.STONE_BRICKS : BLOCK.OAK_FENCE));
+              setLocal(lx, by + 1, lz, isViaductBridge ? BLOCK.STONE_BRICKS : (onPostPeriod ? BLOCK.OAK_LOG : BLOCK.OAK_FENCE));
             } else {
               setLocal(lx, by + 1, lz, BLOCK.AIR);
             }
@@ -6793,7 +6839,14 @@ export class World {
             continue;
           }
 
-          const roadBlk = isTunnel ? BLOCK.COBBLESTONE : (isDesertRoad ? BLOCK.SANDSTONE : BLOCK.DIRT_PATH);
+          // A continuous packed center with weathered stone edging. Use
+          // world coordinates so the pattern continues across chunk seams.
+          const edge = minDist >= 1.55 && closeCount < 2;
+          const wear = coordHash(wx, wz, this.seed + 3801);
+          let roadBlk = isDesertRoad ? BLOCK.SANDSTONE : BLOCK.DIRT_PATH;
+          if (isTunnel) roadBlk = edge ? BLOCK.STONE_BRICKS : BLOCK.COBBLESTONE;
+          else if (edge && !isDesertRoad) roadBlk = wear < 0.25 ? BLOCK.COBBLESTONE : BLOCK.GRAVEL;
+          else if (edge && wear < 0.32) roadBlk = BLOCK.SAND;
           const fillBlk = isDesertRoad ? BLOCK.SANDSTONE : BLOCK.COBBLESTONE;
 
           // Build solid grounded embankment all the way down to solid rock/dirt (never leaves floating paths over dips or cave mouths!)
@@ -9456,6 +9509,8 @@ export class World {
     const cellIdx = lx + (lz << 4) + (y << 8);
     const prevId = chunk.data[cellIdx];
     chunk.data[cellIdx] = blockId;
+    if (chunk.surfaceY) chunk.surfaceY[cellIdx & 255] = 0;
+    if (isBedBlock(prevId) || isBedBlock(blockId)) chunk.beds = null;
     if (blockId !== 0 && y > chunk.maxY) chunk.maxY = y;
     if (this._statefulTable[blockId]) chunk._stateful = true;
     this.markDirty(cx, cz);
@@ -11517,6 +11572,7 @@ export class World {
       if (inView && mesh.material === this.waterMat) water = true;
     }
     this._waterInView = water;
+    return frustum;
   }
 
   hasVisibleWater(camera) {
@@ -12862,6 +12918,24 @@ export class World {
       }
     }
 
+    // The main thread has already solved the expensive regional road and
+    // tunnel graphs. Seed each worker once, then stream the next ring while
+    // the nine immediate spawn meshes are still being built.
+    const pool = this._wpool;
+    if (pool && !this._spawnPrimed) {
+      this._spawnPrimed = true;
+      if (this._roadRegionCache.size || this._mineshaftRegionCache.size) {
+        pool.broadcast({ type: 'regions', roads: this._roadRegionCache, tunnels: this._mineshaftRegionCache });
+      }
+      this._ensureSpiralOffsets(Math.min(this.renderDistance, this.maxDetailRadius));
+      for (const { dx, dz } of this._spiralDataOffsets) {
+        if (pool.genPending.size >= this._workerCount * 3) break;
+        const cx = pcx + dx, cz = pcz + dz;
+        const key = this.chunkKey(cx, cz);
+        if (this.isChunkWithinBorder(cx, cz) && !this.chunks.has(key)) pool.requestGen(cx, cz, key);
+      }
+    }
+
     for (const [cx, cz] of coords) {
       const c = this.chunks.get(this.chunkKey(cx, cz));
       if (c) {
@@ -12907,6 +12981,9 @@ export class World {
     const chunk = this.chunks.get((cx + 32768) * 65536 + (cz + 32768));
     if (!chunk) return this.dimension === 'nether' ? 56 : SEA_LEVEL + 4;
     const base = (x & 15) + ((z & 15) << 4);
+    // Zero is unused. Changes invalidate only the edited column.
+    const cache = chunk.surfaceY ||= new Uint16Array(256);
+    if (cache[base]) return cache[base];
     const data = chunk.data;
     if (this.dimension === 'nether') {
       // Never return the y=127 bedrock ceiling! Find an open cavern floor between y=34..108.
@@ -12915,17 +12992,17 @@ export class World {
         const cur = data[base + (y << 8)];
         const abv = data[base + ((y + 1) << 8)];
         if (bel !== BLOCK.AIR && bel !== BLOCK.LAVA && !isBlockCross(bel) && cur === BLOCK.AIR && abv === BLOCK.AIR) {
-          return y;
+          return cache[base] = y;
         }
       }
-      return 56;
+      return cache[base] = 56;
     }
     const topY = Math.min(CHUNK_HEIGHT - 2, chunk.maxY || SEA_LEVEL + 4);
     for (let y = topY; y >= 1; y--) {
       const b = data[base + (y << 8)];
-      if (b !== BLOCK.AIR && !isBlockCross(b)) return y + 1;
+      if (b !== BLOCK.AIR && !isBlockCross(b)) return cache[base] = y + 1;
     }
-    return SEA_LEVEL + 4;
+    return cache[base] = SEA_LEVEL + 4;
   }
 
   // DDA Voxel Raycast (set hitLiquids=true when holding an empty Bucket to scoop Water/Lava!)

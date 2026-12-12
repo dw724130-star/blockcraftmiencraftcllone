@@ -641,33 +641,21 @@ export function createLodKernel(seed, worldType, hooks = null) {
     const rgx1 = Math.floor(Math.floor(maxX / CHUNK_SIZE) / 32);
     const rgz0 = Math.floor(Math.floor(minZ / CHUNK_SIZE) / 32);
     const rgz1 = Math.floor(Math.floor(maxZ / CHUNK_SIZE) / 32);
-    const segs = [];
     const hubs = [];
-    const seenSeg = new Set();
+    const bundles = [];
+    const stride = rgx1 - rgx0 + 1;
+    const sample = {};
     for (let rgz = rgz0; rgz <= rgz1; rgz++) {
       for (let rgx = rgx0; rgx <= rgx1; rgx++) {
         const bundle = HW._getRoadSegmentsForChunk(rgx * 32, rgz * 32);
+        bundles.push(bundle);
         if (!bundle) continue;
-        const bs = Array.isArray(bundle) ? bundle : bundle.segs;
-        for (let i = 0; bs && i < bs.length; i++) {
-          const sg = bs[i];
-          if (seenSeg.has(sg)) continue;
-          seenSeg.add(sg);
-          if (sg.maxX < minX || sg.minX > maxX || sg.maxZ < minZ || sg.minZ > maxZ) continue;
-          segs.push(sg);
-        }
-        const bh = Array.isArray(bundle) ? null : bundle.hubs;
-        for (let i = 0; bh && i < bh.length; i++) {
-          const hb = bh[i];
-          if (seenSeg.has(hb)) continue;
-          seenSeg.add(hb);
+        for (const hb of bundle.hubs) {
           if (hb.x < minX - 6 || hb.x > maxX + 6 || hb.z < minZ - 6 || hb.z > maxZ + 6) continue;
           hubs.push(hb);
         }
       }
     }
-    if (segs.length === 0 && hubs.length === 0) return;
-
     const roadHalf = Math.max(2.1, step * 0.55);
     const pathRGB = palTop(B.DIRT_PATH, packRGB(150, 122, 72));
     const pathSide = palSide(B.DIRT_PATH, packRGB(122, 90, 58));
@@ -683,52 +671,10 @@ export function createLodKernel(seed, worldType, hooks = null) {
         const idx = row + px;
         if (colVillage[idx] >= 10) continue; // real chunk data already has the exact road
         const wx = ox + (px - 1) * step + halfStep;
-        let minD = 1e9;
-        let bestSeg = null;
-        let bestT = 0;
-        for (let i = 0; i < segs.length; i++) {
-          const sg = segs[i];
-          if (wx < sg.minX || wx > sg.maxX || wz < sg.minZ || wz > sg.maxZ) continue;
-          const dx = sg.bx - sg.ax;
-          const dz = sg.bz - sg.az;
-          const inv = 1 / (dx * dx + dz * dz || 1);
-          let t = ((wx - sg.ax) * dx + (wz - sg.az) * dz) * inv;
-          t = t < 0 ? 0 : (t > 1 ? 1 : t);
-          let d;
-          if (sg.profileX && sg.profileZ && sg.profileX.length > 1) {
-            const pX = sg.profileX, pZ = sg.profileZ;
-            const maxI = pX.length - 1;
-            const midI = Math.round(t * maxI);
-            const i0 = Math.max(0, midI - 12);
-            const i1 = Math.min(maxI - 1, midI + 12);
-            let bestD2 = 1e9;
-            let bestU = t;
-            for (let k = i0; k <= i1; k++) {
-              const x0 = pX[k], z0 = pZ[k];
-              const sx = pX[k + 1] - x0, sz = pZ[k + 1] - z0;
-              const u = Math.max(0, Math.min(1, ((wx - x0) * sx + (wz - z0) * sz) / (sx * sx + sz * sz || 1)));
-              const rx = wx - (x0 + sx * u), rz = wz - (z0 + sz * u);
-              const d2 = rx * rx + rz * rz;
-              if (d2 < bestD2) { bestD2 = d2; bestU = (k + u) / maxI; }
-            }
-            d = Math.sqrt(bestD2);
-            t = bestU;
-          } else {
-            const nx = -dz / sg.len;
-            const nz = dx / sg.len;
-            const curve = Math.sin(t * Math.PI) * sg.bend;
-            const ppx = sg.ax + dx * t + nx * curve;
-            const ppz = sg.az + dz * t + nz * curve;
-            const ddx = wx - ppx;
-            const ddz = wz - ppz;
-            d = Math.sqrt(ddx * ddx + ddz * ddz);
-          }
-          if (d < minD) {
-            minD = d;
-            bestSeg = sg;
-            bestT = t;
-          }
-        }
+        const cx = wx >> 4, cz = wz >> 4;
+        const bundle = bundles[(cx >> 5) - rgx0 + ((cz >> 5) - rgz0) * stride];
+        const hits = bundle?.cells[(cx & 31) + (cz & 31) * 32];
+        const minD = hits ? HW._sampleRoad(hits, wx, wz, sample).minD : Infinity;
         let hubHit = null;
         for (let i = 0; i < hubs.length; i++) {
           const hb = hubs[i];
@@ -740,19 +686,9 @@ export function createLodKernel(seed, worldType, hooks = null) {
         if (minD > roadHalf && !hubHit) continue;
 
         const h = colBaseH[idx];
-        let roadY;
-        if (hubHit) {
-          roadY = hubHit.y;
-        } else {
-          const prof = HW._roadProfile(bestSeg);
-          const fIdx = bestT * (prof.length - 1);
-          const i0 = Math.floor(fIdx);
-          const i1 = Math.min(prof.length - 1, i0 + 1);
-          roadY = Math.round(prof[i0] + (prof[i1] - prof[i0]) * (fIdx - i0));
-          if (roadY < SEA_LEVEL + 1) roadY = SEA_LEVEL + 1;
-        }
+        const roadY = hubHit ? hubHit.y : HW._roadHeight(sample);
         const isWater = h <= SEA_LEVEL;
-        const isViaduct = !isWater && roadY >= h + 3;
+        const isViaduct = !isWater && roadY >= h + 6;
         if (!isWater && h - roadY > 8) continue; // tunnel through a mountain: surface unchanged
         let rgb;
         let sRgb;

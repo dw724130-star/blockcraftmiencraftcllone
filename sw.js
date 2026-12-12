@@ -1,4 +1,4 @@
-const CACHE_NAME = 'blockcraft-v72';
+const CACHE_NAME = 'blockcraft-v73';
 const ASSETS = [
   './',
   './index.html',
