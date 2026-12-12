@@ -14,33 +14,34 @@
   <link rel="icon" type="image/png" sizes="512x512" href="icons/icon-512.png" />
   <link rel="manifest" href="manifest.json" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-  <link rel="stylesheet" href="css/style.css?v=70" />
+  <link rel="stylesheet" href="css/style.css?v=72" />
   <script type="importmap">
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "./js/blocks.js": "./js/blocks.js?v=70",
-        "./js/textures.js": "./js/textures.js?v=70",
-        "./js/mods.js": "./js/mods.js?v=70",
-        "./js/inventory.js": "./js/inventory.js?v=70",
-        "./js/recipes.js": "./js/recipes.js?v=70",
-        "./js/lod-mesher.js": "./js/lod-mesher.js?v=70",
-        "./js/world-pool.js": "./js/world-pool.js?v=70",
-        "./js/world-worker.js": "./js/world-worker.js?v=70",
-        "./js/noise.js": "./js/noise.js?v=70",
-        "./js/voxel-gi.js": "./js/voxel-gi.js?v=70",
-        "./js/world.js": "./js/world.js?v=70",
-        "./js/mobs.js": "./js/mobs.js?v=70",
-        "./js/player.js": "./js/player.js?v=70",
-        "./js/effects.js": "./js/effects.js?v=70",
-        "./js/audio.js": "./js/audio.js?v=70",
-        "./js/ui.js": "./js/ui.js?v=70",
-        "./js/controls.js": "./js/controls.js?v=70",
-        "./js/sky.js": "./js/sky.js?v=70",
-        "./js/postfx.js": "./js/postfx.js?v=70",
-        "./js/panorama.js": "./js/panorama.js?v=70",
-        "./js/multiplayer.js": "./js/multiplayer.js?v=70",
-        "./js/storage.js": "./js/storage.js?v=70"
+        "./js/blocks.js": "./js/blocks.js?v=72",
+        "./js/textures.js": "./js/textures.js?v=72",
+        "./js/mods.js": "./js/mods.js?v=72",
+        "./js/inventory.js": "./js/inventory.js?v=72",
+        "./js/recipes.js": "./js/recipes.js?v=72",
+        "./js/lod-mesher.js": "./js/lod-mesher.js?v=72",
+        "./js/world-pool.js": "./js/world-pool.js?v=72",
+        "./js/frame-budget.js": "./js/frame-budget.js?v=72",
+        "./js/world-worker.js": "./js/world-worker.js?v=72",
+        "./js/noise.js": "./js/noise.js?v=72",
+        "./js/voxel-gi.js": "./js/voxel-gi.js?v=72",
+        "./js/world.js": "./js/world.js?v=72",
+        "./js/mobs.js": "./js/mobs.js?v=72",
+        "./js/player.js": "./js/player.js?v=72",
+        "./js/effects.js": "./js/effects.js?v=72",
+        "./js/audio.js": "./js/audio.js?v=72",
+        "./js/ui.js": "./js/ui.js?v=72",
+        "./js/controls.js": "./js/controls.js?v=72",
+        "./js/sky.js": "./js/sky.js?v=72",
+        "./js/postfx.js": "./js/postfx.js?v=72",
+        "./js/panorama.js": "./js/panorama.js?v=72",
+        "./js/multiplayer.js": "./js/multiplayer.js?v=72",
+        "./js/storage.js": "./js/storage.js?v=72"
       }
     }
   </script>
@@ -397,7 +398,7 @@
             </select>
           </div>
           <div class="setting-row inline">
-            <label for="title-set-adaptive">Adaptive Resolution &amp; Auto-FPS (iPad)</label>
+            <label for="title-set-adaptive">Adaptive graphics (60 FPS target)</label>
             <input type="checkbox" id="title-set-adaptive" checked />
           </div>
           <div class="setting-row inline">
@@ -996,7 +997,7 @@
             </select>
           </div>
           <div class="setting-row inline">
-            <label for="set-adaptive">Adaptive Resolution &amp; Auto-FPS (iPad)</label>
+            <label for="set-adaptive">Adaptive graphics (60 FPS target)</label>
             <input type="checkbox" id="set-adaptive" checked />
           </div>
           <div class="setting-row inline cheat-toggle-row">
@@ -1189,6 +1190,6 @@
   <!-- Floating Inventory Drag Ghost -->
   <div id="drag-ghost" class="drag-ghost hidden"></div>
 
-  <script type="module" src="js/main.js?v=70"></script>
+  <script type="module" src="js/main.js?v=72"></script>
 </body>
 </html>

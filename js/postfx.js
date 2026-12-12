@@ -22,7 +22,6 @@ export class PostFXPipeline {
     this.isTouch = isTouch;
     this.enabled = true;
     this.quality = 'ultra'; // 'low' | 'medium' | 'high' | 'ultra'
-    this.renderScale = 1.0;
 
     const isWebGL2 = !!(renderer.capabilities && renderer.capabilities.isWebGL2);
     this._isWebGL2 = isWebGL2;
@@ -460,8 +459,8 @@ export class PostFXPipeline {
   }
 
   resize(pixelW, pixelH) {
-    const w = Math.max(2, Math.floor(pixelW * this.renderScale));
-    const h = Math.max(2, Math.floor(pixelH * this.renderScale));
+    const w = Math.max(2, Math.floor(pixelW));
+    const h = Math.max(2, Math.floor(pixelH));
     if (this.sceneRT && this.sceneRT.width === w && this.sceneRT.height === h) return;
 
     this.disposeTargets();
@@ -485,7 +484,7 @@ export class PostFXPipeline {
     this.sceneRT = mainPair.rt;
     this.sceneDepthTex = mainPair.depthTex;
 
-    if (this._isWebGL2 && this._supportsDepthTex) {
+    if (this.quality !== 'medium' && this._isWebGL2 && this._supportsDepthTex) {
       const opaquePair = makeMainRT();
       this.opaqueRT = opaquePair.rt;
       this.opaqueDepthTex = opaquePair.depthTex;
@@ -505,7 +504,7 @@ export class PostFXPipeline {
     };
     this.fxRT_A = new THREE.WebGLRenderTarget(fw, fh, fxOpts);
     this.fxRT_B = new THREE.WebGLRenderTarget(fw, fh, fxOpts);
-    this.fxRT_C = new THREE.WebGLRenderTarget(qw, qh, fxOpts);
+    if (this.quality !== 'medium') this.fxRT_C = new THREE.WebGLRenderTarget(qw, qh, fxOpts);
 
     this.extractMat.uniforms.uSceneTexel.value.set(1 / w, 1 / h);
     this.compositeMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
@@ -544,18 +543,9 @@ export class PostFXPipeline {
     return false;
   }
 
-  setRenderScale(scale) {
-    const clamped = Math.max(0.65, Math.min(1.0, Math.round(scale * 20) / 20));
-    if (Math.abs(clamped - this.renderScale) < 0.04) return false;
-    this.renderScale = clamped;
-    const db = this._dbSize || (this._dbSize = new THREE.Vector2());
-    this.renderer.getDrawingBufferSize(db);
-    if (db.x > 0 && db.y > 0) this.resize(db.x, db.y);
-    return true;
-  }
-
   setQuality(mode) {
     const q = (mode === 'off') ? 'low' : (mode === 'enhanced' ? 'medium' : (mode || 'ultra'));
+    if (q === 'low' || (q === 'medium') !== (this.quality === 'medium')) this.disposeTargets();
     this.quality = q;
     this.enabled = q !== 'low';
     this.extractMat.uniforms.uGodRayStrength.value = q === 'ultra' ? 0.90 : (q === 'high' ? 0.68 : 0.34);
@@ -584,8 +574,8 @@ export class PostFXPipeline {
       return;
     }
 
-    const targetW = Math.max(2, Math.floor(db.x * this.renderScale));
-    const targetH = Math.max(2, Math.floor(db.y * this.renderScale));
+    const targetW = Math.max(2, Math.floor(db.x));
+    const targetH = Math.max(2, Math.floor(db.y));
     if (targetW !== this.sceneRT.width || targetH !== this.sceneRT.height) {
       this.resize(db.x, db.y);
     }
@@ -605,11 +595,12 @@ export class PostFXPipeline {
     this.renderer.toneMapping = THREE.NoToneMapping;
 
     // Performance: skip extra full-screen opaque copy + water pass whenever NO water chunks are inside the camera frustum!
-    const hasWaterInView = !world ? true : (
+    const fullEffects = this.quality !== 'medium';
+    const hasWaterInView = fullEffects && (!world ? true : (
       world.hasVisibleWater
         ? world.hasVisibleWater(camera)
         : (world._waterChunkCount === undefined || world._waterChunkCount > 0)
-    );
+    ));
     const useSplitWater = !!(hasWaterInView && this.opaqueRT && this.copyColorDepthMat && world && world.syncWaterPass);
     if (useSplitWater) {
       // Pass 1A: Layer 0 Opaque + Cutout + Entities + Sky -> opaqueRT
@@ -684,18 +675,20 @@ export class PostFXPipeline {
     this.renderer.setRenderTarget(this.fxRT_B);
     this.renderer.render(this._fsScene, this._fsCam);
 
-    // Downsample to Quarter-Res wide halo tier (fxRT_C)
-    this.blurMat.uniforms.tInput.value = this.fxRT_B.texture;
-    this.blurMat.uniforms.uSpread.value = 2.4;
-    this.renderer.setRenderTarget(this.fxRT_C);
-    this.renderer.render(this._fsScene, this._fsCam);
+    if (fullEffects) {
+      // Downsample to Quarter-Res wide halo tier (fxRT_C)
+      this.blurMat.uniforms.tInput.value = this.fxRT_B.texture;
+      this.blurMat.uniforms.uSpread.value = 2.4;
+      this.renderer.setRenderTarget(this.fxRT_C);
+      this.renderer.render(this._fsScene, this._fsCam);
 
-    // Final smooth pass back on half-res tight tier (fxRT_A)
-    this.blurMat.uniforms.uTexelSize.value.set(1 / this.fxRT_C.width, 1 / this.fxRT_C.height);
-    this.blurMat.uniforms.tInput.value = this.fxRT_C.texture;
-    this.blurMat.uniforms.uSpread.value = 1.85;
-    this.renderer.setRenderTarget(this.fxRT_A);
-    this.renderer.render(this._fsScene, this._fsCam);
+      // Final smooth pass back on half-res tight tier (fxRT_A)
+      this.blurMat.uniforms.uTexelSize.value.set(1 / this.fxRT_C.width, 1 / this.fxRT_C.height);
+      this.blurMat.uniforms.tInput.value = this.fxRT_C.texture;
+      this.blurMat.uniforms.uSpread.value = 1.85;
+      this.renderer.setRenderTarget(this.fxRT_A);
+      this.renderer.render(this._fsScene, this._fsCam);
+    }
 
     // 4. Final Composite (FXAA 3.11 + RCAS + Contact Shadows + Depth Underwater Fog + Multi-Mip Bloom + Filmic!)
     this._sunViewDir.copy(sky ? sky._shadowDir : lightDir).transformDirection(camera.matrixWorldInverse).normalize();
@@ -703,7 +696,7 @@ export class PostFXPipeline {
     this.compositeMat.uniforms.tScene.value = this.sceneRT.texture;
     this.compositeMat.uniforms.tDepth.value = this.sceneDepthTex;
     this.compositeMat.uniforms.tBloom.value = this.fxRT_B.texture;
-    this.compositeMat.uniforms.tBloomWide.value = this.fxRT_A.texture;
+    this.compositeMat.uniforms.tBloomWide.value = fullEffects ? this.fxRT_A.texture : this.fxRT_B.texture;
     this.compositeMat.uniforms.uSunViewDir.value.copy(this._sunViewDir);
     this.compositeMat.uniforms.uSunClipDir.value.copy(this._sunClipDir);
     const pm = camera.projectionMatrix.elements;
@@ -751,7 +744,7 @@ export class PostFXPipeline {
     if (!this.enabled) return true;
     const gl = this.renderer && this.renderer.getContext ? this.renderer.getContext() : null;
     if (!gl || (gl.isContextLost && gl.isContextLost())) return false;
-    if (!this.sceneRT || !this.fxRT_A || !this.fxRT_B || !this.fxRT_C) return false;
+    if (!this.sceneRT || !this.fxRT_A || !this.fxRT_B || (this.quality !== 'medium' && !this.fxRT_C)) return false;
     if (this.sceneRT.width < 2 || this.sceneRT.height < 2) return false;
     return true;
   }
@@ -759,7 +752,7 @@ export class PostFXPipeline {
   // Rebuilds all HDR render targets & depth textures cleanly after iPad PWA resume or WebGL context restore!
   resetTargets() {
     this.disposeTargets();
-    if (!this.renderer) return;
+    if (!this.renderer || !this.enabled) return;
     const gl = this.renderer.getContext ? this.renderer.getContext() : null;
     if (gl && gl.isContextLost && gl.isContextLost()) return;
     const sz = this._dbSize || (this._dbSize = new THREE.Vector2());

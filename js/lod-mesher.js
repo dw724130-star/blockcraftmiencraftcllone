@@ -744,7 +744,7 @@ export function createLodKernel(seed, worldType, hooks = null) {
         if (hubHit) {
           roadY = hubHit.y;
         } else {
-          const prof = bestSeg.profileY;
+          const prof = HW._roadProfile(bestSeg);
           const fIdx = bestT * (prof.length - 1);
           const i0 = Math.floor(fIdx);
           const i1 = Math.min(prof.length - 1, i0 + 1);

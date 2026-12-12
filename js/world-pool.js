@@ -17,6 +17,7 @@ export class WorldWorkerPool {
     this.workers = [];
     this.queues = [[], [], []];
     this._nextId = 1;
+    this._preferMesh = true;
     this._jobs = new Map(); // id -> job
 
     // LOD-compatible surface
@@ -50,10 +51,15 @@ export class WorldWorkerPool {
       w._jobIds = new Set();
       w.onmessage = (e) => this._onMessage(w, e.data);
       w.onerror = (ev) => {
-        if (!w._ready) this._fail('worker failed to load: ' + ((ev && ev.message) || ''));
+        this._fail('worker error: ' + ((ev && ev.message) || ''));
       };
-      w.postMessage({ type: 'init', ...initMsg });
       this.workers.push(w);
+      try {
+        w.postMessage({ type: 'init', ...initMsg });
+      } catch (err) {
+        this._fail(err.message);
+        return;
+      }
     }
     // Old browsers silently fail module workers: give up gracefully and let World fall back.
     this._readyTimer = setTimeout(() => {
@@ -95,7 +101,7 @@ export class WorldWorkerPool {
       w._busy = Math.max(0, w._busy - 1);
     }
     if (d.type === 'gen') {
-      this.genPending.delete(job ? job.ckey : null);
+      // Keep the key reserved until World consumes the result.
       this.genResults.push(d);
     } else if (d.type === 'mesh') {
       this.meshResults.push(d);
@@ -105,7 +111,6 @@ export class WorldWorkerPool {
     } else if (d.type === 'error') {
       if (job) {
         if (job.type === 'gen') {
-          this.genPending.delete(job.ckey);
           this.genResults.push({ type: 'gen', failed: true, cx: job.cx, cz: job.cz });
         } else if (job.type === 'lod') {
           this.inFlight.delete(job.key);
@@ -124,7 +129,7 @@ export class WorldWorkerPool {
     job._transfer = transfer;
     this.queues[pri].push(job);
     this._pump();
-    return true;
+    return !this.disposed;
   }
 
   _pump() {
@@ -133,8 +138,13 @@ export class WorldWorkerPool {
       if (!w._ready || w._dead) continue;
       // 2 jobs in flight per worker keeps them busy across the postMessage round trip.
       while (w._busy < 2) {
-        const job = this.queues[0].shift() || this.queues[1].shift() || this.queues[2].shift();
+        // Alternate when both queues have work so nearby meshes never wait
+        // for the whole terrain radius to finish generating.
+        const first = this._preferMesh ? PRI_MESH : PRI_GEN;
+        const second = this._preferMesh ? PRI_GEN : PRI_MESH;
+        const job = this.queues[first].shift() || this.queues[second].shift() || this.queues[PRI_LOD].shift();
         if (!job) return;
+        this._preferMesh = job.type !== 'mesh';
         const transfer = job._transfer;
         job._transfer = null;
         this._jobs.set(job.id, job);
@@ -143,9 +153,9 @@ export class WorldWorkerPool {
         const { _transfer, ...msg } = job;
         try {
           w.postMessage(msg, transfer || []);
-        } catch {
-          w._busy--;
-          this._jobs.delete(job.id);
+        } catch (err) {
+          this._fail(err.message);
+          return;
         }
       }
     }
@@ -158,9 +168,9 @@ export class WorldWorkerPool {
   // ---- Chunk streaming ----
   requestGen(cx, cz, ckey) {
     if (this.genPending.has(ckey)) return true;
-    if (!this._submit(PRI_GEN, { type: 'gen', cx, cz, ckey })) return false;
+    if (this.disposed) return false;
     this.genPending.add(ckey);
-    return true;
+    return this._submit(PRI_GEN, { type: 'gen', cx, cz, ckey });
   }
 
   cancelGenOutside(keep) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FrameBudget } from './frame-budget.js';
 import { BLOCK, ITEMS, KEY_TO_BLOCK, getBlockDef, isBlockSolid, isBedBlock, getBedInfo, getBedPairForYaw, isWheatBlock, isFarmlandBlock } from './blocks.js';
 import { TextureManager } from './textures.js';
 import { SoundManager } from './audio.js';
@@ -20,6 +21,7 @@ import { loadSettings, saveSettings, listWorlds, loadWorld, saveWorld, deleteWor
 class BlockCraftGame {
   constructor() {
     this.isTouch = isTouchDevice();
+    this.frameBudget = new FrameBudget();
     this.settings = loadSettings();
     this.mods = new ModManager();
     this.sound = new SoundManager();
@@ -34,7 +36,7 @@ class BlockCraftGame {
     this.container = document.getElementById('game-container');
     const rawDpr = window.devicePixelRatio || 1;
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isTouch && rawDpr <= 1.25,
+      antialias: false, // FXAA runs in the composite pass.
       powerPreference: 'high-performance',
       stencil: false
     });
@@ -65,7 +67,7 @@ class BlockCraftGame {
     requestAnimationFrame(() => {
       if (!this.postfx) {
         this.postfx = new PostFXPipeline(this.renderer, this.isTouch);
-        this.postfx.setQuality(this.settings.shaders || 'ultra');
+        this.postfx.setQuality(this.frameBudget.mode);
       }
       this.textures.ensureGameplayTextures();
     });
@@ -87,9 +89,6 @@ class BlockCraftGame {
     this._fpsLastReport = performance.now();
     this._shadowFrame = 0;
     this._avgFrameMs = 16.6;
-    this._drsTimer = 0;
-    this._drsGoodStreak = 0;
-    this._drsBadStreak = 0;
     this.currentFps = 60;
     this.autosaveTimer = 0;
     this.furnaceUiTimer = 0;
@@ -275,28 +274,41 @@ class BlockCraftGame {
       (this.container && this.container.clientHeight) || (vv && vv.height) || window.innerHeight
     ));
     const rawDpr = window.devicePixelRatio || 1;
-    const sh = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
-    const maxDpr = this._getPresetMaxDpr(sh);
-    const dpr = Math.min(rawDpr, maxDpr);
+    const base = Math.min(rawDpr, this._getPresetMaxDpr(this.frameBudget.preset));
+    const dpr = this.frameBudget.pixelRatio(base, w, h, this.isTouch);
 
+    const resized = this._lastViewW !== w || this._lastViewH !== h || this._lastDpr !== dpr;
     this._lastViewW = w;
     this._lastViewH = h;
     this._lastDpr = dpr;
 
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(dpr);
-    this.renderer.setSize(w, h, false);
+    if (resized) this.renderer.setDrawingBufferSize(w, h, dpr);
     if (this.renderer.domElement) {
       this.renderer.domElement.style.width = `${w}px`;
       this.renderer.domElement.style.height = `${h}px`;
     }
-    if (this.postfx) {
+    if (this.postfx?.enabled) {
       const db = this._dbSize || (this._dbSize = new THREE.Vector2());
       this.renderer.getDrawingBufferSize(db);
       if (db.x > 0 && db.y > 0) this.postfx.resize(db.x, db.y);
     }
     if (this.titlePanorama) this.titlePanorama.resize(w, h);
+  }
+
+  _applyGraphics() {
+    const sh = this.frameBudget.mode;
+    // Shaders & Cinematic Filmic Tone Mapping (4 Presets: Low / Medium / High / Ultra!)
+    this.renderer.shadowMap.enabled = sh !== 'low';
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.toneMapping = sh === 'low' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = sh === 'ultra' ? 1.04 : (sh === 'high' ? 1.02 : (sh === 'medium' ? 1.0 : 1.0));
+    this.postfx?.setQuality(sh);
+
+    if (this.world && this.world.shaderMode !== sh) this.world.setShaderMode(sh);
+    if (this.sky && this.sky.shaderMode !== sh) this.sky.setShaderMode(sh, this.isTouch);
+    if (this._lastViewW) this.onResize();
   }
 
   applySettings() {
@@ -321,25 +333,15 @@ class BlockCraftGame {
     this.camera.far = Math.max(3400, this.settings.renderDistance * 20 + 2000);
     this.camera.updateProjectionMatrix();
 
-    // Adaptive iPad / Touch DPR scaling per graphics preset + render distance so Apple Silicon stays locked at 60 FPS!
-    const rawSh = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
-    const sh = rawSh === 'off' ? 'low' : (rawSh === 'enhanced' ? 'medium' : rawSh);
-    const rawDpr = window.devicePixelRatio || 1;
-    const maxDpr = this._getPresetMaxDpr(sh);
-    this.renderer.setPixelRatio(Math.min(rawDpr, maxDpr));
+    const preset = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
+    const adaptive = this.settings.adaptiveQuality !== false;
+    if (preset !== this.frameBudget.preset || adaptive !== this.frameBudget.enabled) {
+      this.frameBudget.reset(preset, adaptive);
+    }
+    this._applyGraphics();
     if (this.player) {
       this.player.baseFov = this.settings.fov;
       this.player.flightSpeed = typeof this.settings.flightSpeed === 'number' ? this.settings.flightSpeed : 1.0;
-    }
-
-    // Shaders & Cinematic Filmic Tone Mapping (4 Presets: Low / Medium / High / Ultra!)
-    this.renderer.shadowMap.enabled = sh !== 'low';
-    this.renderer.shadowMap.needsUpdate = true;
-    this.renderer.toneMapping = sh === 'low' ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = sh === 'ultra' ? 1.04 : (sh === 'high' ? 1.02 : (sh === 'medium' ? 1.0 : 1.0));
-    if (this.postfx) {
-      this.postfx.setQuality(sh);
-      if (this.settings.adaptiveQuality === false) this.postfx.setRenderScale(1.0);
     }
 
     if (this.textures && this.textures.redrawLeafTiles8x8) {
@@ -350,7 +352,6 @@ class BlockCraftGame {
     }
     if (this.world) {
       this.world.renderDistance = this.settings.renderDistance;
-      this.world.setShaderMode(sh);
       const tLeaves = this.settings.transparentLeaves !== false;
       if (this.world.setTransparentLeaves && this.world.transparentLeaves !== tLeaves) {
         this.world.setTransparentLeaves(tLeaves);
@@ -358,7 +359,6 @@ class BlockCraftGame {
     }
     if (this.sky) {
       this.sky.setRenderDistance(this.settings.renderDistance);
-      this.sky.setShaderMode(sh, this.isTouch);
       this.sky.biomeEffects = this.settings.biomeEffects !== false;
     }
     if (this.effects) {
@@ -733,7 +733,7 @@ class BlockCraftGame {
     this.textures.ensureGameplayTextures();
     if (!this.postfx) {
       this.postfx = new PostFXPipeline(this.renderer, this.isTouch);
-      this.postfx.setQuality(this.settings.shaders || 'ultra');
+      this.postfx.setQuality(this.frameBudget.mode);
     }
     const yieldFrame = () => new Promise((r) => requestAnimationFrame(r));
 
@@ -743,7 +743,7 @@ class BlockCraftGame {
 
       this.cleanupScene();
 
-      const shaderMode = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
+      const shaderMode = this.frameBudget.mode;
       const startDim = meta.dimension === 'nether' ? 'nether' : 'overworld';
       this.world = new World(this.scene, this.textures, {
         seed: meta.seed,
@@ -1212,7 +1212,7 @@ class BlockCraftGame {
       if (this.entities) this.entities.clearAll();
       if (this.effects) this.effects.clear();
 
-      const shaderMode = this.settings.shaders || (this.isTouch ? 'medium' : 'ultra');
+      const shaderMode = this.frameBudget.mode;
       this.world = new World(this.scene, this.textures, {
         seed: this.worldMeta.seed,
         worldType: this.worldMeta.worldType,
@@ -2697,7 +2697,8 @@ class BlockCraftGame {
       const rs = this._respawnStream;
       const maxBuilds = rs ? 4 : ((this.isTouch ? 1 : (this.settings.renderDistance > 8 ? 3 : 2)) + boostExtra);
       // Generation & streaming meshing run in workers now; the main-thread budget only covers edits/applies.
-      const chunkBudgetMs = rs ? 12 : ((this.isTouch ? 2.6 : 3.4) + (this._spawnBoostTimer > 0 ? 2.5 : 0));
+      const chunkBudgetMs = rs ? 12 : (this._avgFrameMs > 18 ? 1.8 :
+        (this.isTouch ? 2.6 : 3.4) + (this._spawnBoostTimer > 0 ? 1.5 : 0));
       this.world.updateChunksAround(rs ? rs.x : this.player.pos.x, rs ? rs.z : this.player.pos.z, maxBuilds, chunkBudgetMs, dir.x, dir.z);
       if (this.multiplayer) this.multiplayer.update(dt);
       this.world.updateFurnaces(dt);
@@ -2808,42 +2809,9 @@ class BlockCraftGame {
         this.saveCurrentWorld(false);
       }
 
-      // Proactive 60-FPS Adaptive Dynamic Resolution Scaling (DRS) & Shadow Governor for locked 60 FPS on ALL devices!
-      if (this.settings.adaptiveQuality !== false && this.postfx && this.postfx.enabled) {
-        this._drsTimer += dt;
-        if (this._drsTimer >= 0.9) {
-          this._drsTimer = 0;
-          const minScale = this.isTouch ? 0.60 : 0.68;
-          if (this._avgFrameMs > 18.2) {
-            this._drsGoodStreak = 0;
-            this._drsBadStreak++;
-            if (this.postfx.renderScale > minScale + 0.03) {
-              const step = this._avgFrameMs > 24.0 ? 0.10 : 0.05;
-              this.postfx.setRenderScale(Math.max(minScale, this.postfx.renderScale - step));
-            } else if (this._avgFrameMs > 25.0 && this._drsBadStreak >= 4) {
-              const curQ = this.settings.shaders || 'ultra';
-              const nextQ = curQ === 'ultra' ? 'high' : (curQ === 'high' ? 'medium' : null);
-              if (nextQ) {
-                this._drsBadStreak = 0;
-                this.settings.shaders = nextQ;
-                this.postfx.setRenderScale(0.85);
-                this.applySettings();
-                this.ui.syncSettingsUI(this.settings);
-                this.ui.toast(`Auto-Performance: Scaled graphics to ${nextQ.toUpperCase()} for 60 FPS`);
-              }
-            }
-          } else if (this._avgFrameMs < 15.2) {
-            this._drsBadStreak = 0;
-            this._drsGoodStreak++;
-            if (this._drsGoodStreak >= 4 && this.postfx.renderScale < 0.99) {
-              this._drsGoodStreak = 0;
-              this.postfx.setRenderScale(Math.min(1.0, this.postfx.renderScale + 0.05));
-            }
-          } else {
-            this._drsBadStreak = 0;
-            this._drsGoodStreak = 0;
-          }
-        }
+      // Scale the entire drawing buffer, including the final composite and Low.
+      if (!document.hidden && !this._respawnStream && this.frameBudget.sample(rawDtMs)) {
+        this._applyGraphics();
       }
 
       // Smart motion-gated shadow map refresh (3-5x fewer redundant shadow passes while standing still!)
@@ -2855,7 +2823,7 @@ class BlockCraftGame {
           Math.abs(pyS - (this._lastShY || 0)) > 0.35 ||
           Math.abs(pzS - (this._lastShZ || 0)) > 0.35 ||
           Math.abs(sunY - (this._lastShSunY || 0)) > 0.004;
-        const baseStride = this.isTouch ? 6 : (this.settings.shaders === 'ultra' ? 4 : 5);
+        const baseStride = this.isTouch ? 6 : (this.frameBudget.mode === 'ultra' ? 4 : 5);
         const shadowStride = this._avgFrameMs > 17.5 ? (baseStride + 3) : baseStride;
         const wantShadowTick = this.world._shadowNeedsUpdate ||
           (movedShadow && (this._shadowFrame % shadowStride) === 0) ||
@@ -2867,6 +2835,7 @@ class BlockCraftGame {
         }
       }
 
+      this.world.cullTerrain(this.camera, this.renderer.shadowMap.enabled && this.renderer.shadowMap.needsUpdate);
       if (this.postfx && this.postfx.enabled) {
         this.postfx.render(this.scene, this.camera, this.sky, now * 0.001, this.player.headInWater, this.world, this.player.headInLava);
       } else {

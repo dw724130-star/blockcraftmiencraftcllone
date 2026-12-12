@@ -18,9 +18,9 @@ const LOD_PALETTE_GAIN = 1.0;
 const LOD_PALETTE_GAMMA = 1.0;
 // Brightness multiplier the LOD shader applies to palette-colored (non-water) LOD surfaces.
 const LOD_PALETTE_LIGHT_GAIN = 1.65;
-// Chunks at least this many chunks away (Chebyshev) are merged into 4x4-chunk region batch meshes.
+// Keep individual meshes inside the four-chunk shadow radius on High and Ultra.
 const BATCH_MIN_DIST = 5;
-// Chunks at least this many chunks away use the lighter far mesh (no pitch-dark cave faces / cross plants).
+// Far meshes simplify lighting and vegetation while preserving solid surfaces.
 const FAR_MESH_DIST = 6;
 
 const FACES = [
@@ -375,6 +375,9 @@ class MeshBucket {
     if (a.blk) geo.setAttribute('aBlockLight', new THREE.BufferAttribute(a.blk, 3, true));
     if (a.bnc) geo.setAttribute('aBounceLight', new THREE.BufferAttribute(a.bnc, 3, true));
     geo.setIndex(new THREE.BufferAttribute(a.idx, 1));
+    geo.computeBoundingBox();
+    geo.boundingBox.expandByScalar(0.5); // wind and water displacement
+    geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
     return geo;
   }
 
@@ -2121,10 +2124,14 @@ export class World {
     this._wpoolFailed = false;
     const hwc = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) ? navigator.hardwareConcurrency : 4;
     this._workerCount = Math.max(2, Math.min(options.lowPower ? 3 : 6, hwc - 1));
+    this._meshSerial = 0;
     this._meshInFlight = new Map(); // chunkKey -> mesh job seq
     // Far-chunk region batching (draw-call reduction)
     this._batches = new Map();
     this._batchDirty = new Set();
+    // Smaller regions allow tighter culling near spawn. Keep the grid fixed
+    // for the lifetime of this world so settings changes never orphan a batch.
+    this._batchSize = this.renderDistance <= 8 ? 2 : 4;
     this._batchingEnabled = !this._headless && options.batching !== false;
     this._visDirty = true;
     this._readyChunks = 0;
@@ -2233,7 +2240,7 @@ export class World {
   }
 
   // True when the chunk holds blocks whose geometry depends on main-thread tile state (doors, gates, ladders,
-  // stairs): those chunks are always meshed on the main thread, everything else can be meshed in a worker.
+  // stairs). Only those chunks need a tile-state snapshot for worker meshing.
   _scanStateful(data, maxY) {
     const t = this._statefulTable;
     const end = Math.min(data.length, (Math.max(0, maxY) + 1) << 8);
@@ -2392,7 +2399,10 @@ export class World {
     if (!this._headless) {
       for (const ch of this.chunks.values()) {
         ch.dirty = true;
+        ch._meshSeq = ++this._meshSerial;
       }
+      this._meshInFlight.clear();
+      this._spiralCursor = 0;
       this._chunksAllLoaded = false;
       this._visDirty = true;
     }
@@ -6030,7 +6040,52 @@ export class World {
 
   // Deterministic Single-Entrance Trunk-and-Split Road Network (Clean Minimum Spanning Tree + Slope-Clamped Elevation Profiles!)
   // Every Village, Castle, Pyramid & Underground Village has ONE clean path leaving ONE entrance, which splits at junctions!
-  // Every segment precomputes a guaranteed-walkable slope-clamped profileY so bridges & roads NEVER hit walls or cut off!
+  // Only sample terrain along roads actually touched by a chunk or a distant tile.
+  _roadProfile(seg) {
+    if (seg.profileY) return seg.profileY;
+    const { profileX: profX, profileZ: profZ, ay, by, len } = seg;
+    const N = profX.length - 1;
+    const stepDist = len / N;
+    const prof = new Float32Array(N + 1);
+    const isWaterArr = new Uint8Array(N + 1);
+    for (let i = 1; i < N; i++) {
+      const px = profX[i], pz = profZ[i];
+      const th = this.getTerrainHeight(px, pz);
+      if (th <= SEA_LEVEL) isWaterArr[i] = 1;
+      prof[i] = th <= SEA_LEVEL ? SEA_LEVEL + 1 : th;
+    }
+    // Strict bidirectional slope-clamping (max ~0.42 vertical blocks per horizontal block -> NEVER a 2+ block cliff!)
+    const maxStep = Math.max(0.45, stepDist * 0.44);
+    for (let pass = 0; pass < 4; pass++) {
+      prof[0] = ay;
+      prof[N] = by;
+      for (let i = 1; i < N; i++) {
+        const lo = prof[i - 1] - maxStep;
+        const hi = prof[i - 1] + maxStep;
+        if (prof[i] < lo) prof[i] = lo;
+        else if (prof[i] > hi) prof[i] = hi;
+        if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
+      }
+      for (let i = N - 1; i >= 1; i--) {
+        const lo = prof[i + 1] - maxStep;
+        const hi = prof[i + 1] + maxStep;
+        if (prof[i] < lo) prof[i] = lo;
+        else if (prof[i] > hi) prof[i] = hi;
+        if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
+      }
+      if (pass < 3) {
+        for (let i = 1; i < N; i++) {
+          const avg = prof[i - 1] * 0.25 + prof[i] * 0.5 + prof[i + 1] * 0.25;
+          prof[i] = isWaterArr[i] ? Math.max(SEA_LEVEL + 1, avg) : avg;
+        }
+      }
+    }
+    prof[0] = ay;
+    prof[N] = by;
+    seg.profileY = prof;
+    return prof;
+  }
+
   _getRoadSegmentsForChunk(cx, cz) {
     if (this.worldType === 'flat' || !this.generateStructures) return null;
     const rgx = Math.floor(cx / 32);
@@ -6227,11 +6282,8 @@ export class World {
       const dx = bx - ax, dz = bz - az;
       const nx = -dz / len, nz = dx / len;
       const N = Math.max(4, Math.min(540, Math.ceil(len / 2.0)));
-      const stepDist = len / N;
       const profX = new Float32Array(N + 1);
       const profZ = new Float32Array(N + 1);
-      const prof = new Float32Array(N + 1);
-      const isWaterArr = new Uint8Array(N + 1);
 
       for (let i = 0; i <= N; i++) {
         const t = i / N;
@@ -6320,58 +6372,19 @@ export class World {
       }
 
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      prof[0] = ay;
-      prof[N] = by;
       for (let i = 0; i <= N; i++) {
         const px = profX[i], pz = profZ[i];
         if (px < minX) minX = px;
         if (px > maxX) maxX = px;
         if (pz < minZ) minZ = pz;
         if (pz > maxZ) maxZ = pz;
-        if (i > 0 && i < N) {
-          const th = this.getTerrainHeight(px, pz);
-          if (th <= SEA_LEVEL) {
-            isWaterArr[i] = 1;
-            prof[i] = SEA_LEVEL + 1;
-          } else {
-            prof[i] = th;
-          }
-        }
       }
-      // Strict bidirectional slope-clamping (max ~0.42 vertical blocks per horizontal block -> NEVER a 2+ block cliff!)
-      const maxStep = Math.max(0.45, stepDist * 0.44);
-      for (let pass = 0; pass < 4; pass++) {
-        prof[0] = ay;
-        prof[N] = by;
-        for (let i = 1; i < N; i++) {
-          const lo = prof[i - 1] - maxStep;
-          const hi = prof[i - 1] + maxStep;
-          if (prof[i] < lo) prof[i] = lo;
-          else if (prof[i] > hi) prof[i] = hi;
-          if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
-        }
-        for (let i = N - 1; i >= 1; i--) {
-          const lo = prof[i + 1] - maxStep;
-          const hi = prof[i + 1] + maxStep;
-          if (prof[i] < lo) prof[i] = lo;
-          else if (prof[i] > hi) prof[i] = hi;
-          if (isWaterArr[i] && prof[i] < SEA_LEVEL + 1) prof[i] = SEA_LEVEL + 1;
-        }
-        if (pass < 3) {
-          for (let i = 1; i < N; i++) {
-            const avg = prof[i - 1] * 0.25 + prof[i] * 0.5 + prof[i + 1] * 0.25;
-            prof[i] = isWaterArr[i] ? Math.max(SEA_LEVEL + 1, avg) : avg;
-          }
-        }
-      }
-      prof[0] = ay;
-      prof[N] = by;
       const pad = 12;
       return {
         ax, ay, az, bx, by, bz, bend, len,
         profileX: profX,
         profileZ: profZ,
-        profileY: prof,
+        profileY: null,
         minX: minX - pad,
         maxX: maxX + pad,
         minZ: minZ - pad,
@@ -6620,8 +6633,8 @@ export class World {
     };
 
     const sampleSegY = (seg, t) => {
-      if (!seg || !seg.profileY) return SEA_LEVEL + 1;
-      const prof = seg.profileY;
+      if (!seg) return SEA_LEVEL + 1;
+      const prof = this._roadProfile(seg);
       const fIdx = Math.max(0, Math.min(prof.length - 1, t * (prof.length - 1)));
       const i0 = Math.floor(fIdx);
       const i1 = Math.min(prof.length - 1, i0 + 1);
@@ -7052,6 +7065,12 @@ export class World {
       connected[edges[ei][1]] = 1;
     }
 
+    // Match the six-block tunnel bounds and five-block chunk query margin.
+    const regionSize = REG * CHUNK_SIZE;
+    const outsideRegion = (left, right, north, south) =>
+      right + 11 < rgx * regionSize || left - 11 >= (rgx + 1) * regionSize ||
+      south + 11 < rgz * regionSize || north - 11 >= (rgz + 1) * regionSize;
+
     // Helper: build a smooth, strictly obstacle-avoiding mineshaft tunnel with gentle slope-clamped profileY
     const buildTunnelSegment = (x0, y0, z0, x1, y1, z1, isSpur) => {
       // Canonical endpoint ordering guarantees bit-identical curves regardless of traversal order!
@@ -7063,11 +7082,35 @@ export class World {
       const dist = Math.hypot(x1 - x0, z1 - z0);
       if (dist < 2) return null;
       const numSamples = Math.max(8, Math.ceil(dist / 2.0));
-      const ptsX = new Float32Array(numSamples + 1);
-      const ptsZ = new Float32Array(numSamples + 1);
       const dx = x1 - x0, dz = z1 - z0;
       const nx = -dz / dist, nz = dx / dist;
       const waveAmp = isSpur ? 0 : Math.min(18, dist * 0.045);
+      // Smoothing stays inside the curve bounds. Repulsion can move points
+      // into another obstacle, so expand to include every reachable obstacle
+      // before rejecting a distant tunnel. Keep the original obstacle order.
+      let left = Math.min(x0, x1) - waveAmp - 1;
+      let right = Math.max(x0, x1) + waveAmp + 1;
+      let north = Math.min(z0, z1) - waveAmp - 1;
+      let south = Math.max(z0, z1) + waveAmp + 1;
+      const touches = o => o.x + o.r >= left && o.x - o.r <= right &&
+        o.z + o.r >= north && o.z - o.r <= south;
+      if (!isSpur) {
+        let expanded;
+        do {
+          expanded = false;
+          for (const o of obstacles) {
+            if (!touches(o)) continue;
+            const pad = o.r + 1;
+            if (o.x - pad < left) { left = o.x - pad; expanded = true; }
+            if (o.x + pad > right) { right = o.x + pad; expanded = true; }
+            if (o.z - pad < north) { north = o.z - pad; expanded = true; }
+            if (o.z + pad > south) { south = o.z + pad; expanded = true; }
+          }
+        } while (expanded);
+      }
+      if (outsideRegion(left, right, north, south)) return null;
+      const ptsX = new Float32Array(numSamples + 1);
+      const ptsZ = new Float32Array(numSamples + 1);
       const phase = coordHash(Math.round(x0 + x1), Math.round(z0 + z1), this.seed + 7211) * Math.PI * 2;
 
       for (let i = 0; i <= numSamples; i++) {
@@ -7079,15 +7122,17 @@ export class World {
       }
 
       if (!isSpur) {
+        const nearby = obstacles.filter(touches);
         // Strong repulsion around ALL Underground Village caverns (r=42) & Sprawling Dungeons (r=52) — INCLUDING endpoint villages!
         // Because hubs sit at portalZ + 18 (distance 42 from village center), trunks heading North curve cleanly AROUND the village!
         for (let iter = 0; iter < 8; iter++) {
           for (let i = 1; i < numSamples; i++) {
             let px = ptsX[i], pz = ptsZ[i];
-            for (let oi = 0; oi < obstacles.length; oi++) {
-              const ob = obstacles[oi];
+            for (let oi = 0; oi < nearby.length; oi++) {
+              const ob = nearby[oi];
               const oxD = px - ob.x;
               const ozD = pz - ob.z;
+              if (Math.abs(oxD) >= ob.r || Math.abs(ozD) >= ob.r) continue;
               const d = Math.hypot(oxD, ozD);
               if (d < ob.r) {
                 const push = (ob.r - d) * 0.95;
@@ -7112,10 +7157,11 @@ export class World {
         // Final hard clamp outside EVERY Underground Village cavern so zero sample can EVER touch a village wall!
         for (let i = 1; i < numSamples; i++) {
           let px = ptsX[i], pz = ptsZ[i];
-          for (let oi = 0; oi < obstacles.length; oi++) {
-            const ob = obstacles[oi];
+          for (let oi = 0; oi < nearby.length; oi++) {
+            const ob = nearby[oi];
             const oxD = px - ob.x;
             const ozD = pz - ob.z;
+            if (Math.abs(oxD) >= ob.r || Math.abs(ozD) >= ob.r) continue;
             const d = Math.hypot(oxD, ozD);
             if (d < ob.r - 1.5 && d > 0.01) {
               const sc = (ob.r - 1.5) / d;
@@ -7138,6 +7184,10 @@ export class World {
         if (px > maxX) maxX = px;
         if (pz < minZ) minZ = pz;
         if (pz > maxZ) maxZ = pz;
+      }
+      if (outsideRegion(minX, maxX, minZ, maxZ)) return null;
+      for (let i = 0; i <= numSamples; i++) {
+        const px = ptsX[i], pz = ptsZ[i];
         if (i > 0) cumLen[i] = cumLen[i - 1] + Math.hypot(px - ptsX[i - 1], pz - ptsZ[i - 1]);
         const t = i / numSamples;
         let ty = y0 + (y1 - y0) * t;
@@ -9143,8 +9193,8 @@ export class World {
       for (let lz = 0; lz < 16 && queued < maxPerChunk; lz++) {
         const zOff = lz << 4;
         const zEdge = (lz === 0 || lz === 15);
-        for (let lx = 0; lx < 16 && queued < maxPerChunk; lx++) {
-          if (borderOnly && !zEdge && lx !== 0 && lx !== 15) continue;
+        const stride = borderOnly && !zEdge ? 15 : 1;
+        for (let lx = 0; lx < 16 && queued < maxPerChunk; lx += stride) {
           const b = data[lx + zOff + yOff];
           if (b !== BLOCK.WATER && b !== BLOCK.LAVA) continue;
           const exposed =
@@ -10134,7 +10184,7 @@ export class World {
     const c = this.chunks.get(this.chunkKey(cx, cz));
     if (c) {
       // Immediately invalidate any in-flight async worker mesh & un-batch so fast mining NEVER shows stale/X-ray faces!
-      c._meshSeq = (c._meshSeq || 0) + 1;
+      c._meshSeq = ++this._meshSerial;
       this._meshInFlight.delete(c.key);
       if (c._inBatch || c._wantBatch) this._setChunkWantBatch(c, false);
       c.dirty = true;
@@ -10153,7 +10203,8 @@ export class World {
   }
 
   buildChunkMesh(chunk, farMode = null) {
-    chunk._meshSeq = (chunk._meshSeq || 0) + 1;
+    this._meshInFlight.delete(chunk.key);
+    chunk._meshSeq = ++this._meshSerial;
     chunk.dirty = false;
     chunk.queued = false;
     const far = farMode === null ? this._wantFarMesh(chunk) : farMode;
@@ -10164,8 +10215,7 @@ export class World {
 
   // Pure mesh computation: reads chunk + neighbor voxel data, returns plain typed-array buffers.
   // Runs unchanged on the main thread or inside the headless World of a mesh Web Worker.
-  // farMode: chunks >= FAR_MESH_DIST away skip faces nobody can see from that distance — completely dark
-  // cave/underground faces (no sky or block light), underground lava, and tiny cross plants (grass/flowers).
+  // Dark surfaces must stay solid even when ambient occlusion is simplified.
   _computeChunkMesh(chunk, farMode = false) {
     const lights = []; // flat [x, y, z, isGlowstone, ...]
     const lavaSamples = [];
@@ -10325,7 +10375,7 @@ export class World {
           if (id === 0 || specialTable[id] === 0) continue;
           const def = defTable[id];
           if (!def) continue;
-          if (farMode && (def.cross || (id === BLOCK.LAVA && giVol.getSky(lx, y + 1, lz) === 0))) continue;
+          if (farMode && def.cross) continue;
 
           const wx = ox + lx;
 
@@ -10926,7 +10976,6 @@ export class World {
 
             const baseShade = faceShade;
             const giKey = giVol.getLightPack(lx, ny, lz) | (giVol.isEmissiveBlock(id) ? (1 << 28) : 0);
-            if (farMode && giKey < 64) continue; // pitch-dark face: invisible from far away
 
             if (fi === 0 && !farMode) {
               // 4-corner AO for +Y top face (skipped in farMode >=96m for 40% fewer triangles & 2x faster greedy meshing!)
@@ -11035,7 +11084,6 @@ export class World {
 
             const baseShade = faceShade;
             const giKey = giVol.getLightPack(nlx, y, lz) | (giVol.isEmissiveBlock(id) ? (1 << 28) : 0);
-            if (farMode && giKey < 64) continue;
 
             if (farMode) {
               gMask[lz + mRow] = (id << 10) | ((baseShade * 128) | 0);
@@ -11162,7 +11210,6 @@ export class World {
 
             const baseShade = faceShade;
             const giKey = giVol.getLightPack(lx, y, nlz) | (giVol.isEmissiveBlock(id) ? (1 << 28) : 0);
-            if (farMode && giKey < 64) continue;
 
             if (farMode) {
               gMask[lx + mRow] = (id << 10) | ((baseShade * 128) | 0);
@@ -11349,6 +11396,7 @@ export class World {
     }
     chunk.meshes = [];
     chunk.meshed = true;
+    chunk._edgeDataDirty = true;
 
     if (chunk.lightKeys) {
       for (const lk of chunk.lightKeys) this.lightSources.delete(lk);
@@ -11387,13 +11435,13 @@ export class World {
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       mesh.userData.kind = shadowKind;
+      mesh.userData.terrainVisible = true;
       if (shadowKind === 'opaque') {
         mesh.castShadow = useShadows && distC <= opaqueShadowR;
       } else if (shadowKind === 'cutout') {
         mesh.customDepthMaterial = this.cutoutDepthMat;
         mesh.castShadow = useFar && distC <= cutoutShadowR;
       } else if (shadowKind === 'water') {
-        geo.computeBoundingSphere();
         mesh.layers.set(1);
         chunk._hadWater = true;
         this._waterChunks.add(chunk);
@@ -11420,6 +11468,7 @@ export class World {
   setShaderMode(mode) {
     const m = mode === 'off' ? 'low' : (mode === 'enhanced' ? 'medium' : (mode || 'ultra'));
     this.shaderMode = m;
+    this._visDirty = true;
     this.shaderUniforms.uWaveStrength.value = m === 'low' ? 0.0 : (m === 'ultra' ? 1.15 : (m === 'high' ? 1.0 : 0.85));
     this.shaderUniforms.uShaderOn.value = m === 'low' ? 0.0 : 1.0;
     this.shaderUniforms.uPbrOn.value = m === 'low' ? 0.0 : 1.0;
@@ -11450,7 +11499,28 @@ export class World {
     if (!active) this.waterMat.uniforms.uSsrSteps.value = 0.0;
   }
 
+  // Terrain vertices are already in world space. Tight boxes reject tall chunks
+  // behind the player that pass Three's default bounding-sphere test.
+  cullTerrain(camera, updatingShadows) {
+    if (!this._terrainFrustum) {
+      this._terrainFrustum = new THREE.Frustum();
+      this._terrainProjection = new THREE.Matrix4();
+    }
+    camera.updateMatrixWorld();
+    this._terrainProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const frustum = this._terrainFrustum.setFromProjectionMatrix(this._terrainProjection);
+    let water = false;
+    for (const mesh of this.group.children) {
+      if (mesh.userData.terrainVisible === undefined) continue;
+      const inView = mesh.userData.terrainVisible && frustum.intersectsBox(mesh.geometry.boundingBox);
+      mesh.visible = inView || (mesh.userData.terrainVisible && updatingShadows && mesh.castShadow);
+      if (inView && mesh.material === this.waterMat) water = true;
+    }
+    this._waterInView = water;
+  }
+
   hasVisibleWater(camera) {
+    if (this._waterInView !== undefined) return this._waterInView;
     if (this._waterChunks.size === 0) return false;
     if (!camera || !camera.projectionMatrix || !camera.matrixWorldInverse || !THREE.Frustum) return true;
     if (!this._waterFrustum) {
@@ -11637,11 +11707,19 @@ export class World {
       palTop: pal.top,
       palSide: pal.side
     }, this._workerCount);
+    if (pool.failed) {
+      this._wpoolFailed = true;
+      return null;
+    }
     pool.onFail = () => {
       this._wpoolFailed = true;
       if (this._wpool === pool) this._wpool = null;
       if (this._lodPool === pool) this._lodPool = null;
       // Everything that was in flight gets redone by the main-thread / blob-worker fallbacks
+      for (const key of this._meshInFlight.keys()) {
+        const chunk = this.chunks.get(key);
+        if (chunk) chunk.dirty = true;
+      }
       this._meshInFlight.clear();
       for (const c of this.chunks.values()) {
         if (!c.meshed && !c.queued) c.dirty = true;
@@ -11685,10 +11763,11 @@ export class World {
     let n = 0;
     while (list.length > 0) {
       const r = list.shift();
+      const ck = this.chunkKey(r.cx, r.cz);
+      wp.genPending.delete(ck);
       const dx = r.cx - pcx;
       const dz = r.cz - pcz;
       if (dx * dx + dz * dz > keepSq) continue; // player moved away meanwhile
-      const ck = this.chunkKey(r.cx, r.cz);
       if (this.chunks.has(ck)) continue;
       if (r.failed) {
         this.generateChunk(r.cx, r.cz);
@@ -11718,21 +11797,44 @@ export class World {
       this._flowingChunks.has(this.chunkKey(cx, cz - 1));
   }
 
+  _meshTileState(chunk) {
+    const state = { doors: [], gates: [], stairs: [], ladders: [] };
+    const end = Math.min(chunk.data.length, (chunk.maxY + 1) << 8);
+    for (let i = 0; i < end; i++) {
+      const id = chunk.data[i];
+      if (!this._statefulTable[id]) continue;
+      const x = chunk.cx * 16 + (i & 15);
+      const z = chunk.cz * 16 + ((i >> 4) & 15);
+      const key = x + ',' + (i >> 8) + ',' + z;
+      if (id === BLOCK.LADDER) {
+        if (this.ladderStates.has(key)) state.ladders.push([key, this.ladderStates.get(key)]);
+      } else if (isStairBlock(id)) {
+        if (this.stairStates.has(key)) state.stairs.push([key, this.stairStates.get(key)]);
+      } else if (isFenceGateBlock(id)) {
+        if (this.gateStates.has(key)) state.gates.push([key, this.gateStates.get(key)]);
+      } else if (this.doorStates.has(key)) state.doors.push([key, this.doorStates.get(key)]);
+    }
+    return state;
+  }
+
   _dispatchMeshJob(wp, chunk) {
     const cx = chunk.cx;
     const cz = chunk.cz;
     const nb = new Array(9);
-    let top = 0;
+    let bytes = 0;
     for (let i = 0; i < 9; i++) {
       const c = this.chunks.get(this.chunkKey(cx + (i % 3) - 1, cz + Math.floor(i / 3) - 1));
       nb[i] = c || null;
-      if (c && c.maxY > top) top = c.maxY;
+      if (c) bytes += (c.maxY + 1) << 8;
     }
-    const len = Math.min(CHUNK_HEIGHT, top + 3) << 8;
+    // Pack just the occupied height of each neighbor into one transferable.
+    // A tall build in one chunk no longer inflates all nine copies.
+    const packed = new Uint8Array(bytes);
+    let offset = 0;
     const datas = new Array(9);
     const maxYs = new Array(9);
     const emit = new Array(9);
-    const transfer = [];
+    const transfer = [packed.buffer];
     for (let i = 0; i < 9; i++) {
       const c = nb[i];
       if (!c) {
@@ -11741,19 +11843,27 @@ export class World {
         emit[i] = 2;
         continue;
       }
-      const d = c.data.slice(0, len);
-      datas[i] = d;
-      transfer.push(d.buffer);
+      const end = offset + ((c.maxY + 1) << 8);
+      datas[i] = packed.subarray(offset, end);
+      datas[i].set(c.data.subarray(0, end - offset));
+      offset = end;
       maxYs[i] = c.maxY;
       emit[i] = c.hasEmitters === false ? 0 : (c.hasEmitters === true ? 1 : 2);
     }
-    chunk._meshSeq = (chunk._meshSeq || 0) + 1;
+    chunk._meshSeq = ++this._meshSerial;
     chunk.dirty = false;
     chunk.queued = false;
     const seq = chunk._meshSeq;
     const far = this._wantFarMesh(chunk);
     chunk._pendingFar = far;
-    if (!wp.requestMesh({ cx, cz, seq, far, maxYs, emit, datas }, transfer)) {
+    const state = chunk._stateful ? this._meshTileState(chunk) : null;
+    // Water faces can also touch a waterlogged ladder across the chunk seam.
+    const waterlogged = [];
+    for (const key of this.waterloggedLadders) {
+      const [x, , z] = key.split(',');
+      if (Math.abs((x >> 4) - cx) <= 1 && Math.abs((z >> 4) - cz) <= 1) waterlogged.push(key);
+    }
+    if (!wp.requestMesh({ cx, cz, seq, far, maxYs, emit, datas, state, waterlogged }, transfer)) {
       chunk.dirty = true;
       return false;
     }
@@ -11784,17 +11894,17 @@ export class World {
       chunk._meshFar = !!r.far;
       this._applyChunkMesh(chunk, r.res);
       n++;
-      if (n >= 3 || performance.now() - t0 > 1.1) break;
+      if (n >= Math.max(3, this._workerCount) || performance.now() - t0 > 1.1) break;
     }
     return n;
   }
 
   // ---------------------------------------------------------------------------------------------
-  // Region batching: far, settled chunks are merged per 4x4-chunk region & material into one mesh,
+  // Region batching: far, settled chunks are merged per region & material into one mesh,
   // cutting ~1,800 chunk draw calls at a 16-chunk detail radius down to a few hundred.
   // ---------------------------------------------------------------------------------------------
   _batchKey(cx, cz) {
-    return this.chunkKey(cx >> 2, cz >> 2);
+    return this.chunkKey(Math.floor(cx / this._batchSize), Math.floor(cz / this._batchSize));
   }
 
   _batchEligible(chunk) {
@@ -11861,8 +11971,9 @@ export class World {
       vo += g.attributes.position.count;
     }
     merged.setIndex(new THREE.BufferAttribute(idx, 1).onUpload(freeArray));
-    merged.computeBoundingSphere();
-    merged.computeBoundingBox();
+    merged.boundingBox = new THREE.Box3();
+    for (const geo of geos) merged.boundingBox.union(geo.boundingBox);
+    merged.boundingSphere = merged.boundingBox.getBoundingSphere(new THREE.Sphere());
     return merged;
   }
 
@@ -11870,16 +11981,16 @@ export class World {
     const rcx = Math.floor(bk / 65536) - 32768;
     const rcz = (bk % 65536) - 32768;
     const members = [];
-    for (let dz = 0; dz < 4; dz++) {
-      for (let dx = 0; dx < 4; dx++) {
-        const c = this.chunks.get(this.chunkKey(rcx * 4 + dx, rcz * 4 + dz));
+    for (let dz = 0; dz < this._batchSize; dz++) {
+      for (let dx = 0; dx < this._batchSize; dx++) {
+        const c = this.chunks.get(this.chunkKey(rcx * this._batchSize + dx, rcz * this._batchSize + dz));
         if (c && c._wantBatch && c.meshed && c.meshes.length > 0) members.push(c);
       }
     }
     // Release chunks the old batch held that are no longer members
-    for (let dz = 0; dz < 4; dz++) {
-      for (let dx = 0; dx < 4; dx++) {
-        const c = this.chunks.get(this.chunkKey(rcx * 4 + dx, rcz * 4 + dz));
+    for (let dz = 0; dz < this._batchSize; dz++) {
+      for (let dx = 0; dx < this._batchSize; dx++) {
+        const c = this.chunks.get(this.chunkKey(rcx * this._batchSize + dx, rcz * this._batchSize + dz));
         if (c && c._inBatch === bk && !members.includes(c)) {
           c._inBatch = null;
           for (const m of c.meshes) if (!m.parent) this.group.add(m);
@@ -11909,6 +12020,7 @@ export class World {
     for (const [mat, e] of byMat) {
       const mesh = new THREE.Mesh(this._mergeGeometries(e.geos), mat);
       mesh.renderOrder = e.proto.renderOrder;
+      mesh.userData.terrainVisible = true;
       mesh.frustumCulled = true;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
@@ -11931,9 +12043,9 @@ export class World {
   _regionSettled(bk) {
     const rcx = Math.floor(bk / 65536) - 32768;
     const rcz = (bk % 65536) - 32768;
-    for (let dz = 0; dz < 4; dz++) {
-      for (let dx = 0; dx < 4; dx++) {
-        const key = this.chunkKey(rcx * 4 + dx, rcz * 4 + dz);
+    for (let dz = 0; dz < this._batchSize; dz++) {
+      for (let dx = 0; dx < this._batchSize; dx++) {
+        const key = this.chunkKey(rcx * this._batchSize + dx, rcz * this._batchSize + dz);
         const c = this.chunks.get(key);
         if (!c) continue;
         if (c._wantBatch && (c.dirty || c.queued || this._meshInFlight.has(key))) return false;
@@ -11949,28 +12061,122 @@ export class World {
       if (!this._regionSettled(bk)) continue;
       this._batchDirty.delete(bk);
       this._rebuildBatch(bk);
-      // Strictly 1 region batch per frame -> eliminates 4x4 merge frame spikes completely!
+      // Strictly 1 region batch per frame -> eliminates merge frame spikes completely!
       if (performance.now() - t0 > 0) return true;
       break;
     }
     return false;
   }
 
+  // Surface LOD tiles have no underground volume. Close the exposed sides of
+  // the visible voxel region below ground, without filling real cave mouths.
+  _updateCaveEdges() {
+    let changed = false;
+    let count = 0;
+    for (const c of this.chunks.values()) {
+      let mask = 0;
+      if (c._terrainVisible) {
+        if (!this.chunks.get(this.chunkKey(c.cx - 1, c.cz))?._terrainVisible) mask |= 1;
+        if (!this.chunks.get(this.chunkKey(c.cx + 1, c.cz))?._terrainVisible) mask |= 2;
+        if (!this.chunks.get(this.chunkKey(c.cx, c.cz - 1))?._terrainVisible) mask |= 4;
+        if (!this.chunks.get(this.chunkKey(c.cx, c.cz + 1))?._terrainVisible) mask |= 8;
+      }
+      if (mask !== (c._edgeMask || 0) || (mask && c._edgeDataDirty)) {
+        c._edgeMask = mask;
+        c._edgeDataDirty = false;
+        c._edgeVertices = mask ? this._caveEdgeVertices(c, mask) : null;
+        changed = true;
+      }
+      if (mask) count += c._edgeVertices.length;
+    }
+    if (!changed && count === this._edgeFloatCount) return;
+    this._edgeFloatCount = count;
+    if (!count) {
+      if (this._caveEdges) this._caveEdges.visible = false;
+      return;
+    }
+    if (!this._caveEdges) {
+      const color = this.dimension === 'nether' ? 0x360e0c : 0x1d2129;
+      const mat = new THREE.MeshBasicMaterial({ color, fog: false, side: THREE.DoubleSide });
+      this._caveEdges = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+      this._caveEdges.frustumCulled = false;
+      this.group.add(this._caveEdges);
+    }
+    const mesh = this._caveEdges;
+    let pos = mesh.geometry.getAttribute('position');
+    if (!pos || pos.array.length < count) {
+      mesh.geometry.dispose();
+      mesh.geometry = new THREE.BufferGeometry();
+      pos = new THREE.BufferAttribute(new Float32Array(count * 2), 3).setUsage(THREE.DynamicDrawUsage);
+      mesh.geometry.setAttribute('position', pos);
+    }
+    let offset = 0;
+    for (const c of this.chunks.values()) {
+      if (!c._edgeVertices) continue;
+      pos.array.set(c._edgeVertices, offset);
+      offset += c._edgeVertices.length;
+    }
+    pos.needsUpdate = true;
+    mesh.geometry.boundingSphere = null;
+    mesh.geometry.setDrawRange(0, count / 3);
+    mesh.visible = true;
+  }
+
+  _caveEdgeVertices(c, mask) {
+    const vertices = [];
+    for (let side = 0; side < 4; side++) {
+      if (!(mask & (1 << side))) continue;
+      const alongZ = side < 2;
+      const edge = (side & 1) ? 15 : 0;
+      const plane = (side & 1) ? 16 : 0;
+      let start = 0, height = 0;
+      for (let i = 0; i <= 16; i++) {
+        let top = 0;
+        if (i < 16) {
+          const column = alongZ ? edge + i * 16 : i + edge * 16;
+          for (let y = c.maxY; y > 0; y--) {
+            const id = c.data[column + (y << 8)];
+            if (isNaturalStoneBlock(id) || id === BLOCK.DIRT || id === BLOCK.SAND ||
+                id === BLOCK.NETHERRACK || id === BLOCK.RED_SAND) {
+              top = y;
+              break;
+            }
+          }
+        }
+        if (top === height) continue;
+        if (height) {
+          const x = c.cx * 16 + (alongZ ? plane : start);
+          const z = c.cz * 16 + (alongZ ? start : plane);
+          const ex = alongZ ? x : x + i - start;
+          const ez = alongZ ? z + i - start : z;
+          vertices.push(x,0,z, ex,0,ez, ex,height,ez, x,0,z, ex,height,ez, x,height,z);
+        }
+        start = i;
+        height = top;
+      }
+    }
+    return new Float32Array(vertices);
+  }
+
   _refreshChunkVisibility(pcx, pcz, visLimSq) {
     this._visDirty = false;
     const enabled = this._batchingEnabled;
+    const batchStart = this.shaderMode === 'low' ? 2 : this.shaderMode === 'medium' ? 3 : BATCH_MIN_DIST;
     for (const chunk of this.chunks.values()) {
-      if (!chunk.meshed || chunk.meshes.length === 0) continue;
+      if (!chunk.meshed) continue;
       const dx = chunk.cx - pcx;
       const dz = chunk.cz - pcz;
       const shouldVis = (dx * dx + dz * dz) <= visLimSq;
-      if (!chunk._inBatch && chunk.meshes[0].visible !== shouldVis) {
-        for (let mi = 0; mi < chunk.meshes.length; mi++) chunk.meshes[mi].visible = shouldVis;
-      }
+      chunk._terrainVisible = shouldVis;
       const cheb = Math.max(Math.abs(dx), Math.abs(dz));
       if (enabled) {
-        const want = shouldVis && (chunk._wantBatch ? cheb >= BATCH_MIN_DIST - 1 : cheb >= BATCH_MIN_DIST);
+        const hold = chunk._wantBatch && this.shaderMode === 'low' ? 1 : 0;
+        const want = shouldVis && cheb >= batchStart - hold;
         this._setChunkWantBatch(chunk, want);
+      }
+      for (const mesh of chunk.meshes) {
+        mesh.userData.terrainVisible = shouldVis;
+        mesh.visible = shouldVis;
       }
       // Detail swap: a far-mode mesh coming within range gets its full mesh; a full mesh drifting well past
       // the far ring is slimmed down (both rebuilt in the workers, hysteresis avoids ping-pong).
@@ -11984,6 +12190,7 @@ export class World {
         }
       }
     }
+    this._updateCaveEdges();
   }
 
   // Player-edited chunks leaving the detail radius: hand their real surface to the LOD builders so far-away
@@ -12076,7 +12283,7 @@ export class World {
           if (!this.chunks.has(ck)) {
             if (!wp.genPending.has(ck)) {
               if (wp.genPending.size >= cap) break;
-              wp.requestGen(cx, cz, ck);
+              if (!wp.requestGen(cx, cz, ck)) { cursor = 0; break; }
             }
           } else {
             const existing = this.chunks.get(ck);
@@ -12088,8 +12295,7 @@ export class World {
           cursor++;
         }
         if (cursor >= dataOffsets.length) {
-          if (wp.genPending.size === 0) this._chunksAllLoaded = true;
-          else cursor = 0; // rescan until every in-flight chunk has landed
+          this._chunksAllLoaded = wp.genPending.size === 0;
         }
       } else {
         let generated = 0;
@@ -12125,8 +12331,8 @@ export class World {
       this._spiralCursor = cursor;
     }
 
-    // 2. Build dirty chunk meshes: streaming chunks go to the mesh workers; player edits, chunks with
-    //    door/gate/ladder/stair state or flowing fluids are built right here (instant feedback).
+    // 2. Build dirty chunk meshes: streaming chunks go to the mesh workers; player edits and
+    //    flowing fluids stay local for immediate feedback.
     if (this.meshQueue.length > 0) {
       if (this.meshQueue.length > 1) {
         // Block edits (local or from multiplayer peers) first, then nearest-first streaming.
@@ -12152,7 +12358,7 @@ export class World {
       for (; i < q.length; i++) {
         const chunk = q[i];
         if (!chunk) continue;
-        if (!this.chunks.has(chunk.key)) {
+        if (this.chunks.get(chunk.key) !== chunk) {
           chunk.queued = false;
           continue;
         }
@@ -12161,11 +12367,14 @@ export class World {
           chunk._editPriority = false;
           continue;
         }
+        if ((chunk.cx - pcx) ** 2 + (chunk.cz - pcz) ** 2 > keepSq) {
+          chunk.queued = false;
+          continue;
+        }
         const isEdit = Boolean(chunk._editPriority);
-        const canAsync = asyncOn && !isEdit && !chunk._forceSync && !chunk._stateful && !this._chunkHasFlow(chunk);
+        const canAsync = asyncOn && !isEdit && !chunk._forceSync && !this._chunkHasFlow(chunk);
         if (canAsync) {
-          // Cap worker mesh dispatches to 3/frame so 9-neighbor .slice() copies never stutter!
-          if (dispatched < 3 && this._meshInFlight.size < meshCap && wp.meshQueued < meshCap) {
+          if (dispatched < Math.max(3, this._workerCount) && this._meshInFlight.size < meshCap && wp.meshQueued < meshCap) {
             if (this._dispatchMeshJob(wp, chunk)) {
               dispatched++;
               continue;
@@ -12235,6 +12444,7 @@ export class World {
           }
           this._meshInFlight.delete(key);
           this.chunks.delete(key);
+          this._visDirty = true;
           if (this._lastGetKey === key) {
             this._lastGetKey = -1;
             this._lastGetChunk = null;
@@ -12279,11 +12489,11 @@ export class World {
     const qReady = lodActive ? Math.round(readyChunks * 4) : -1;
     if (movedChunk || qReady !== this._lastVisReadyQ || this._visDirty) {
       this._lastVisReadyQ = qReady;
-      const visLimSq = lodActive ? (readyChunks + 0.95) * (readyChunks + 0.95) : Infinity;
+      const visLimSq = lodActive ? (readyChunks + 0.95) ** 2 : rMeshSq;
       this._refreshChunkVisibility(pcx, pcz, visLimSq);
     }
     if (!lodActive) readyChunks = r;
-    // Frame-slice 4x4 region batch merges so they NEVER stack on top of chunk mesh builds/uploads on the same frame!
+    // Frame-slice region batch merges so they NEVER stack on top of chunk mesh builds/uploads on the same frame!
     if (!this._heavyWorkThisFrame && performance.now() - tStart < budgetMs * 0.75) {
       if (this._updateBatches(Math.max(0.8, budgetMs * 0.3))) {
         this._heavyWorkThisFrame = true;
@@ -12398,8 +12608,8 @@ export class World {
 
   updateLodAround(pcx, pcz, detailR, fullRD, budgetMs = 1.6, camDirX = 0, camDirZ = -1) {
     if (this.dimension === 'nether') return;
-    if (fullRD <= detailR) {
-      if (this.lodRegions.size > 0) {
+    if (fullRD <= this.maxDetailRadius || fullRD <= detailR) {
+      if (this.lodRegions.size > 0 || this._lodActiveKeys.size > 0) {
         for (const rec of this.lodRegions.values()) {
           this.lodGroup.remove(rec.mesh);
           rec.mesh.geometry.dispose();
@@ -12566,7 +12776,9 @@ export class World {
     // 1. Feed queued regions to the multi-threaded Web Worker pool (or budget-capped sync fallback)
     if (this._lodQueue.length > 0) {
       if (pool.useWorkers) {
-        const maxPipe = this._lodMaxWorkers * 4;
+        // Long-running distant tiles must leave capacity for nearby terrain.
+        const streaming = pool === this._wpool && !this._chunksAllLoaded;
+        const maxPipe = streaming ? Math.max(1, Math.floor(this._workerCount / 3)) : this._lodMaxWorkers * 4;
         while (this._lodQueue.length > 0 && pool.inFlight.size < maxPipe) {
           const item = this._lodQueue.shift();
           if (!this._lodActiveKeys.has(item.key) || this.lodRegions.has(item.key)) continue;
@@ -12619,11 +12831,12 @@ export class World {
     }
   }
 
-  // Ultra-Fast Frame-Sliced Spawn Preload (generates & meshes immediate 3x3 spawn chunks in ~2.5x less time; outer ring streams smoothly at 60 FPS!)
+  // Warm the workers while preparing the immediate 3x3 spawn area.
   async preloadSpawnAsync(px, pz, onProgress = null) {
     const pcx = Math.floor(px / CHUNK_SIZE);
     const pcz = Math.floor(pz / CHUNK_SIZE);
 
+    this._ensureWorldPool();
     const coords = [];
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
@@ -12651,7 +12864,11 @@ export class World {
 
     for (const [cx, cz] of coords) {
       const c = this.chunks.get(this.chunkKey(cx, cz));
-      if (c) this.buildChunkMesh(c);
+      if (c) {
+        this.buildChunkMesh(c, false);
+        // Exposed spawn edges need one more pass when their neighbors arrive.
+        if (!this._hasCardinalNeighbors(cx, cz)) c.dirty = true;
+      }
       done++;
       if (performance.now() - t > 22) {
         if (onProgress) onProgress(done / total, 'Building world meshes...');
@@ -12677,7 +12894,7 @@ export class World {
       for (let dx = -1; dx <= 1; dx++) {
         if (!this.isChunkWithinBorder(pcx + dx, pcz + dz)) continue;
         const c = this.chunks.get(this.chunkKey(pcx + dx, pcz + dz));
-        if (c) this.buildChunkMesh(c);
+        if (c) this.buildChunkMesh(c, false);
       }
     }
   }
@@ -13205,6 +13422,12 @@ export class World {
   }
 
   dispose() {
+    if (this._caveEdges) {
+      this._caveEdges.geometry.dispose();
+      this._caveEdges.material.dispose();
+      this.group.remove(this._caveEdges);
+      this._caveEdges = null;
+    }
     for (const chunk of this.chunks.values()) {
       for (const m of chunk.meshes) {
         this.group.remove(m);

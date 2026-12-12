@@ -93,14 +93,24 @@ function runGen(msg) {
 
 function runMesh(msg) {
   world.chunks.clear();
+  world._lastGetChunk = null;
+  world._lastGetKey = -1;
+  // Generation and mesh jobs share a World. Never inherit the previous job's tiles.
+  clearGenTiles();
+  if (msg.state) {
+    for (const [key, value] of msg.state.doors) world.doorStates.set(key, value);
+    for (const [key, value] of msg.state.gates) world.gateStates.set(key, value);
+    for (const [key, value] of msg.state.stairs) world.stairStates.set(key, value);
+    for (const [key, value] of msg.state.ladders) world.ladderStates.set(key, value);
+  }
+  for (const key of msg.waterlogged) world.waterloggedLadders.add(key);
   const datas = msg.datas;
   let center = null;
   for (let i = 0; i < 9; i++) {
     const src = datas[i];
     const buf = scratchData[i];
-    if (scratchLens[i] > 0) buf.fill(0, 0, scratchLens[i]);
-    scratchLens[i] = 0;
     if (!src) continue;
+    if (scratchLens[i] > src.length) buf.fill(0, src.length, scratchLens[i]);
     buf.set(src);
     scratchLens[i] = src.length;
     const dx = (i % 3) - 1;
